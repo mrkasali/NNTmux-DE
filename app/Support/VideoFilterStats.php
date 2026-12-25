@@ -13,6 +13,13 @@ final class VideoFilterStats
     private const PREFIX = 'de:video:v1:';
 
     private const LABELS = [
+        'overview_error' => 'NNTP-Abruf fehlgeschlagen', 'overview_empty' => 'Leere Antwort',
+        'overview_invalid' => 'Keine gültige Artikelnummer',
+        'received' => 'Im Abruf enthalten', 'not_returned' => 'Keine Antwortzeile für Artikelnummer',
+        'outside' => 'Ungültige Artikelnummer oder außerhalb des Bereichs',
+        'not_yenc' => 'Kein Segmentzähler', 'blacklisted' => 'Sperrliste',
+        'crosspost' => 'Anderer Gruppe zugeordnet', 'store_failed' => 'Validierung oder Speicherung fehlgeschlagen',
+        'submitted' => 'Ohne gemeldeten Fehler verarbeitet',
         'accepted' => 'Aufgenommen', 'duplicate' => 'Duplikat',
         'password' => 'Passwortschutz', 'hashed' => 'Kategorie Hashed',
         'category' => 'Kategorie nicht zugelassen', 'group' => 'Gruppe ausgeschlossen',

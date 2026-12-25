@@ -36,7 +36,9 @@ final class BackfillService
     ) {
         $this->config = $config ?? BackfillConfig::fromSettings();
         $this->binaries = $binaries ?? new BinariesService;
-        $this->nntp = $nntp ?? new NNTPService;
+        // GROUP and XOVER must use the same connection and article numbering.
+        $this->nntp = $nntp ?? $this->binaries->getNntp();
+        $this->binaries->setNntp($this->nntp);
     }
 
     /**
@@ -89,6 +91,12 @@ final class BackfillService
         $shortGroupName = $this->getShortGroupName($groupArr['name']);
 
         if (! $this->validateGroupState($groupArr, $shortGroupName)) {
+            return;
+        }
+
+        if (config('nntmux.german_video_only') && ! GroupBackfillWindow::needsHistory(
+            (int) $groupArr['backfill_target'], $groupArr['first_record_postdate'] ?? null, time()
+        )) {
             return;
         }
 
@@ -276,7 +284,8 @@ final class BackfillService
 
             $this->updateGroupRecord($groupArr, $first, $scanResult);
 
-            if ($first === $targetPost) {
+            if ($first === $targetPost || (config('nntmux.german_video_only')
+                && ! GroupBackfillWindow::needsHistory((int) $groupArr['backfill_target'], $scanResult['firstArticleDate'] ?? null, time()))) {
                 break;
             }
 
@@ -294,13 +303,15 @@ final class BackfillService
      */
     private function updateGroupRecord(array $groupArr, int $first, ?array $scanResult): void
     {
-        $newDate = isset($scanResult['firstArticleDate'])
-            ? strtotime($scanResult['firstArticleDate'])
-            : $this->binaries->postdate($first, $this->nntp->selectGroup($groupArr['name']));
+        $date = $scanResult['firstArticleDate'] ?? null;
+        $newDate = is_numeric($date) ? (int) $date : ($date ? strtotime($date) : false);
+        if (! $newDate) {
+            $newDate = $this->binaries->postdate($first, $this->nntp->selectGroup($groupArr['name']));
+        }
 
         DB::update(
-            'UPDATE usenet_groups SET first_record_postdate = FROM_UNIXTIME(?), first_record = ?, last_updated = NOW() WHERE id = ?',
-            [$newDate, $first, $groupArr['id']]
+            'UPDATE usenet_groups SET first_record_postdate = FROM_UNIXTIME(?), first_record = ?, last_updated = NOW() WHERE id = ? AND first_record > ?',
+            [$newDate, $first, $groupArr['id'], $first]
         );
     }
 

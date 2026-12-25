@@ -21,6 +21,8 @@ use DariusIII\NetNntp\Protocol\ResponseCode;
  */
 class NNTPService extends NntpClient
 {
+    private bool $overviewAlternate = false;
+
     protected bool $_debugBool;
 
     protected bool $_echo;
@@ -148,6 +150,14 @@ class NNTPService extends NntpClient
         $this->initializeConfig();
     }
 
+    /** Article numbers are provider-specific, including during retries. */
+    public function reconnectForOverview(): bool
+    {
+        $this->doQuit();
+
+        return $this->doConnect(false, $this->overviewAlternate) === true;
+    }
+
     /**
      * Initialize configuration values from Laravel config.
      */
@@ -225,6 +235,7 @@ class NNTPService extends NntpClient
 
         $ret = $connected = $cError = $aError = false;
 
+        $this->overviewAlternate = $alternate;
         // Set variables to connect based on if we are using the alternate provider or not.
         if (! $alternate) {
             $sslEnabled = $this->_configSsl;

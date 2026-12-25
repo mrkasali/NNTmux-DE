@@ -7,6 +7,7 @@ namespace App\Services\Binaries;
 use App\Models\UsenetGroup;
 use App\Services\Configuration\ProcessingRuntimeStateRepository;
 use App\Services\NNTP\NNTPService;
+use App\Support\VideoFilterStats;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -289,10 +290,20 @@ class BinariesService
         $addToPartRepair = ($type === 'update' && $this->config->partRepair);
 
         // Download headers from NNTP
+        $track = ! $partRepair && config('nntmux.german_video_only');
+        $groupId = (int) $groupMySQL['id'];
         $headers = $this->downloadHeaders($partRepair);
         if ($headers === null) {
             if ($partRepair) {
                 $this->missedPartHandler->incrementRangeAttempts($groupMySQL['id'], $first, $last);
+            }
+
+            if (! $partRepair) {
+                if ($track) {
+                    VideoFilterStats::event('Abruf', $groupId, 'overview_error');
+                }
+                // An unavailable range is not a successful empty overview.
+                throw new \RuntimeException("NNTP overview failed for group $groupId ($first-$last)");
             }
 
             return $returnArray;
@@ -303,11 +314,21 @@ class BinariesService
 
         $msgCount = \count($headers);
         if ($msgCount < 1) {
+            if ($track) {
+                VideoFilterStats::event('Abruf', $groupId, 'overview_empty');
+            }
             return $returnArray;
         }
 
         // Extract article range info
         $returnArray = $this->headerParser->getArticleRange($headers, (int) $this->first, (int) $this->last);
+
+        if (! $partRepair && $returnArray === []) {
+            if ($track) {
+                VideoFilterStats::event('Abruf', $groupId, 'overview_invalid');
+            }
+            throw new \RuntimeException("No valid article numbers for group $groupId ($first-$last)");
+        }
 
         // Parse and store one bounded chunk at a time. The previous flow built
         // a second full-size parsed header array before storage, doubling peak
@@ -320,9 +341,17 @@ class BinariesService
         $missingPartSet = $missingParts === null
             ? null
             : array_fill_keys(array_map('intval', $missingParts), true);
+        $validHeaders = 0;
         $totalHeaders = \count($headers);
         for ($offset = 0; $offset < $totalHeaders; $offset += $this->config->headerChunkSize) {
             $rawChunk = array_slice($headers, $offset, $this->config->headerChunkSize);
+            if (! $partRepair) {
+                $rawChunk = array_values(array_filter($rawChunk, static fn ($row): bool =>
+                    isset($row['Number']) && is_numeric($row['Number'])
+                    && $row['Number'] >= $first && $row['Number'] <= $last
+                ));
+            }
+            $validHeaders += count($rawChunk);
             $this->headerParser->reset();
             $parseResult = $this->headerParser->parse($rawChunk, $groupMySQL['name'], $partRepair, $missingPartSet);
 
@@ -391,6 +420,21 @@ class BinariesService
         } elseif ($type === 'backfill' && $this->config->partRepair && $headersNotInserted !== []) {
             // Headers lost to a storage rollback during backfill get repaired too.
             $this->missedPartHandler->addMissingParts($headersNotInserted, $this->groupMySQL['id']);
+        }
+
+        if ($track) {
+            $stats = new VideoFilterStats;
+            $received = count($this->headersReceived);
+            $stats->count('Artikelnummern', $groupId, 'received', $received);
+            $stats->count('Artikelnummern', $groupId, 'not_returned', $last - $first + 1 - $received);
+            $stats->count('Header', $groupId, 'outside', $msgCount - $validHeaders);
+            $stats->count('Header', $groupId, 'not_yenc', $this->notYEnc);
+            $stats->count('Header', $groupId, 'blacklisted', $this->headersBlackListed);
+            $stats->count('Header', $groupId, 'crosspost', $this->headersCrossPosted);
+            $stats->count('Header', $groupId, 'store_failed', count($headersNotInserted));
+            $stats->count('Header', $groupId, 'submitted', $validHeaders - $this->notYEnc
+                - $this->headersBlackListed - $this->headersCrossPosted - count($headersNotInserted));
+            $stats->flush();
         }
 
         $this->outputHeaderDuration();
@@ -790,12 +834,13 @@ class BinariesService
             }
 
             // Retry without compression
-            $nntp->doQuit();
-            if ($nntp->doConnect(false) !== true) {
+            if (! $nntp->reconnectForOverview()) {
                 return null;
             }
 
-            $nntp->selectGroup($this->groupMySQL['name']);
+            if (! is_array($nntp->selectGroup($this->groupMySQL['name'], false, true))) {
+                return null;
+            }
             $headers = $nntp->getXOVER($this->first.'-'.$this->last);
             $nntp->enableCompression();
 

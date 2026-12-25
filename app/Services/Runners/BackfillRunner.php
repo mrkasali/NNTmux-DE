@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Runners;
 
+use App\Services\Backfill\GroupBackfillWindow;
 use App\Services\Configuration\ConfigurationProvider;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +16,12 @@ class BackfillRunner extends BaseRunner
      */
     public function backfill(array $options = []): void
     {
+        if (config('nntmux.german_video_only')) {
+            $this->runGroupWindows(false, (int) ($options[0] ?? 0));
+
+            return;
+        }
+
         $select = 'SELECT name';
         if (($options[0] ?? false) !== false) {
             $select .= ', '.$options[0].' AS max';
@@ -63,6 +70,12 @@ class BackfillRunner extends BaseRunner
     {
         // make sure short_groups is up-to-date - Updated to use new script location (modernized)
         $this->executeCommand([PHP_BINARY, base_path('artisan'), 'groups:update']);
+
+        if (config('nntmux.german_video_only')) {
+            $this->runGroupWindows(true);
+
+            return;
+        }
 
         $backfill_qty = (int) app(ConfigurationProvider::class)->ingestion()->backfillQuantity;
         $backfill_order = (int) app(ConfigurationProvider::class)->ingestion()->backfillOrder;
@@ -158,6 +171,43 @@ class BackfillRunner extends BaseRunner
         foreach ($results as $idx => $output) {
             echo $output;
             cli()->primary('Backfilled group '.$groupName);
+        }
+    }
+
+    // Parallelize across groups only. A later successful range must never
+    // checkpoint past a failed range belonging to the same worker.
+    private function runGroupWindows(bool $safe, int $limit = 0): void
+    {
+        $settings = app(ConfigurationProvider::class)->ingestion();
+        $threads = max(1, (int) $settings->backfillThreads);
+        $quantity = $limit > 0 ? $limit : max(1, (int) $settings->backfillQuantity);
+        $eligible = DB::table('usenet_groups')->where('active', 1)->where('backfill', 1)
+            ->where('first_record', '>', 0)->where('backfill_target', '>', 0)
+            ->whereRaw('(first_record_postdate IS NULL OR first_record_postdate > NOW() - INTERVAL backfill_target DAY)');
+        if ($safe && (int) $settings->backfillDaysMode === 2) {
+            $eligible->where('first_record_postdate', '>', Carbon::parse($settings->safeBackfillDate));
+        }
+        $names = $eligible->orderByDesc('first_record_postdate')->orderBy('id')->pluck('name')->all();
+        $budget = $quantity * ($safe ? $threads : count($names));
+        $commands = [];
+        foreach (GroupBackfillWindow::distribute($names, $budget) as $name => $amount) {
+            $commands[$name] = $safe
+                ? [PHP_BINARY, base_path('artisan'), 'backfill:group', $name, '2', (string) $amount]
+                : [PHP_BINARY, base_path('artisan'), 'update:backfill', $name, (string) $amount];
+        }
+        if (! $commands) {
+            $this->headerNone();
+
+            return;
+        }
+        if (config('nntmux.stream_fork_output', false)) {
+            $this->runStreamingCommands(array_values($commands), $threads, 'backfill');
+
+            return;
+        }
+        $this->headerStart('backfill', count($commands), $threads);
+        foreach ($this->runParallelCommands($commands, $threads) as $output) {
+            echo $output;
         }
     }
 }
