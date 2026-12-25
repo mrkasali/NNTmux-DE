@@ -4,6 +4,33 @@
 
 ## Betrieb
 
+### Dateiendungen und Gruppenvergleich
+
+`.\src\scripts\Yenc-U4E.ps1 -Review '40919,58339'` prüft bis zu 32
+u4e-Datei-IDs in einem Durchlauf. `-ReportOnly` beschränkt den Aufruf auf
+lokale Statistiken. Die Endung stammt aus einem geprüften yEnc-Segment mit
+passender Position und Segmentanzahl. Sie sagt nichts über Sprache oder
+Archivinhalt aus. Der Bericht gibt keine kompletten Dateinamen aus.
+
+Für dieselben Sammlungen prüft der Lauf bis zu 128 lokal vollständig erfasste
+mehrteilige PAR2-Volumes mit PAR2 im Namen, höchstens 128 Teile und 16 MiB
+dekodierte Daten pro Volume. Alle Teile müssen in Reihenfolge vorliegen.
+Die Prüfung verwirft Lücken, abweichende Namen, ungültige Paketprüfsummen
+und widersprüchliche Gesamtprüfsummen. Das Volume bleibt im Arbeitsspeicher.
+Nur die geprüften Paketmetadaten bleiben im lokalen SQLite-Index.
+Es erfolgt keine Reparatur und keine Änderung der produktiven Datenbank.
+
+Der Vergleich zählt pro aktiver oder für Backfill markierter Hauptgruppe
+die in den letzten sieben UTC-Kalendertagen einschließlich heute hinzugefügten,
+noch vorhandenen Releases, die den aktuellen DE-Filter bestehen. films und
+series zählen Releases, audio_de die Teilmenge mit deutscher Tonspurangabe.
+rejected zählt aktuell durchgefallene Einträge. per_million ist der Ertrag
+pro Million empfangener Header einschließlich Mehrfachabrufen. accept_pct ist
+der Annahmeanteil der protokollierten Aufnahmeentscheidungen einschließlich
+Duplikaten. Fehlende Nenner ergeben null im JSON. Die Zähler können bei
+unvollständiger Redis-Historie verzerrt sein. Sie messen keine Trefferquote
+gegen einen vollständigen Bestand bekannter deutscher Titel.
+
 ### Upload-Muster und PAR2
 
 `.\src\scripts\Yenc-U4E.ps1 -Patterns` aktiviert die erweiterte Prüfung

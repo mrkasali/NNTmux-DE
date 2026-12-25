@@ -9,6 +9,8 @@ use App\Services\Binaries\HeaderParser;
 use App\Services\Yenc\PendingHeaderAudit;
 use App\Services\NNTP\NNTPService;
 use App\Services\Yenc\ArticlePool;
+use App\Services\Yenc\CandidateReview;
+use App\Services\Yenc\GroupYield;
 use App\Services\Yenc\ParityEvidence;
 use App\Services\Yenc\UploadSearch;
 use App\Services\Yenc\StorageTrace;
@@ -23,7 +25,7 @@ final class YencGroupIndexCommand extends Command
 {
     private ?ParityEvidence $parity = null;
 
-    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=0} {--trace} {--patterns} {--headers-only} {--worker}';
+    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=0} {--trace} {--patterns} {--headers-only} {--worker} {--review=}';
 
     protected $description = 'Build a resumable metadata-only u4e index and compare against pending files';
 
@@ -48,6 +50,23 @@ final class YencGroupIndexCommand extends Command
 
             return self::FAILURE;
         }
+        $review = (string) $this->option('review');
+        if ($review !== '' && ! preg_match('/^[1-9][0-9]{0,17}(?:,[1-9][0-9]{0,17}){0,31}$/D', $review)) {
+            $this->error('Provide up to 32 binary IDs.');
+
+            return self::FAILURE;
+        }
+        if ($review !== '' && $this->option('headers-only')) {
+            $this->error('Use --report with --review for an offline comparison.');
+
+            return self::FAILURE;
+        }
+        if ($review !== '') {
+            $this->line('Gruppenvergleich 7 UTC-Kalendertage einschliesslich heute');
+            foreach (GroupYield::collect() as $row) {
+                $this->line('Gruppe '.json_encode($row, JSON_INVALID_UTF8_SUBSTITUTE));
+            }
+        }
         $group = DB::table('usenet_groups')->where('name', 'alt.binaries.u4e')->where('active', 1)->first();
         if (! $group || $group->first_record < 1 || $group->last_record < $group->first_record) {
             $this->error('u4e not active or no indexed range.');
@@ -71,7 +90,7 @@ final class YencGroupIndexCommand extends Command
         try {
             $db = new PDO('sqlite:'.$path);
             $index = new GroupMetadataIndex($db, $decoder);
-            $this->parity = $this->option('patterns') ? new ParityEvidence($db, $decoder) : null;
+            $this->parity = ($this->option('patterns') || $review !== '') ? new ParityEvidence($db, $decoder) : null;
             $this->line("u4e Filter=strikt Bereich=$group->first_record..$group->last_record");
             $remaining = $daily === 0 ? $mib * 1048576 : $daily * 1048576 - $index->usedToday();
             $ok = true;
@@ -88,6 +107,9 @@ final class YencGroupIndexCommand extends Command
             if ($this->parity) {
                 $evidence = $this->parity->report($index->almostComplete((int) $group->first_record, (int) $group->last_record), $index->verifiedSingle());
                 foreach ($evidence['files'] as $owner => $file) {
+                    if ($review !== '') {
+                        continue;
+                    }
                     $this->line("Datei $owner ".json_encode($file));
                 }
                 unset($evidence['files']);
@@ -183,6 +205,13 @@ final class YencGroupIndexCommand extends Command
                 $this->error('Cannot select u4e.');
 
                 return false;
+            }
+            if ($this->option('review')) {
+                $ids = array_unique(array_map('intval', explode(',', $this->option('review'))));
+                (new CandidateReview($index, $this->parity, $budget, $limit))
+                    ->run($client, (int) $group->id, $ids, fn ($line) => $this->line($line));
+
+                return true;
             }
             $first = max((int) $group->first_record, (int) $info['first']);
             $last = min((int) $group->last_record, (int) $info['last']);
@@ -471,7 +500,9 @@ final class YencGroupIndexCommand extends Command
             if ($audit) {
                 $this->line('Header '.json_encode($audit->report($index)));
             }
-            $this->line('Lauf '.json_encode($stats + ['MiB' => round($bytes / 1048576), 'next' => $index->cursor((int) $group->last_record)]));
+            if (! $this->option('review')) {
+                $this->line('Lauf '.json_encode($stats + ['MiB' => round($bytes / 1048576), 'next' => $index->cursor((int) $group->last_record)]));
+            }
             $client->doQuit();
         }
     }

@@ -5,6 +5,7 @@ param(
     [ValidateRange(1,4)][int]$Workers = 2,
     [ValidateRange(0,65536)][int]$DailyMiB = 0,
     [ValidateRange(1,100)][int]$Passes = 4,
+    [string]$Review,
     [switch]$Audit,
     [switch]$Trace,
     [switch]$Patterns,
@@ -15,11 +16,16 @@ $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '../..')
 try {
     $options = @('compose','--profile','indexing','run','--rm','--no-deps','-T','--entrypoint','php')
-    foreach ($path in @('app/Services/Yenc/UploadSearch.php','app/Services/Yenc/ParityEvidence.php','app/Services/Yenc/StorageTrace.php','app/Services/Yenc/PendingHeaderAudit.php','app/Services/Yenc/ArticlePool.php','app/Services/Yenc/GroupMetadataIndex.php','app/Services/Yenc/SkippedSegmentProbe.php','app/Console/Commands/YencGroupIndexCommand.php')) {
+    foreach ($path in @('app/Services/Yenc/GroupYield.php','app/Services/Yenc/CandidateReview.php','app/Services/Yenc/UploadSearch.php','app/Services/Yenc/ParityEvidence.php','app/Services/Yenc/StorageTrace.php','app/Services/Yenc/PendingHeaderAudit.php','app/Services/Yenc/ArticlePool.php','app/Services/Yenc/GroupMetadataIndex.php','app/Services/Yenc/SkippedSegmentProbe.php','app/Console/Commands/YencGroupIndexCommand.php')) {
         $file = (Resolve-Path -LiteralPath (Join-Path 'src' $path)).Path
         $options += @('--volume',($file + ':/app/' + $path + ':ro'))
     }
+    if ($Review) { $Workers = 1 }
     $options += @('web','/app/artisan','nntmux:yenc-index',("--limit=" + $Limit),("--mib=" + $MiB),("--workers=" + $Workers),("--daily-mib=" + $DailyMiB),'--no-interaction')
+    if ($Review) {
+        $options += "--review=$Review"
+        $Passes = 1
+    }
     if ($Patterns) { $options += '--patterns' }
     if ($Trace -or $HeadersOnly -or $Patterns) { $options += '--trace' }
     if ($HeadersOnly) { $options += '--headers-only' }

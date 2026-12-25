@@ -37,6 +37,58 @@ final class ParityEvidence
         if (! is_string($data)) {
             return;
         }
+        $this->inspect($id, $data);
+    }
+
+    /** Consume ordered parts of one volume. Keep only the current volume in memory. */
+    public function assemble(iterable $articles): bool
+    {
+        $data = '';
+        $slot = 0;
+        $identity = null;
+        $whole = '';
+        foreach ($articles as $raw) {
+            if (! is_string($raw) || ! ($frame = ArticleFrame::parse($raw)) || ! $frame->part) {
+                return false;
+            }
+            $name = $frame->header['name'];
+            $size = (int) $frame->header['size'];
+            $total = (int) ($frame->header['total'] ?? 0);
+            $identity ??= [$name, $size, $total];
+            if (! preg_match('/\.par2$/iD', $name) || $identity !== [$name, $size, $total]
+                || $size < 64 || $size > 16777216 || $total < 2 || $total > 128
+                || (int) $frame->header['part'] !== ++$slot || $slot > $total
+                || (int) $frame->part['begin'] !== strlen($data) + 1) {
+                return false;
+            }
+            try {
+                $part = $this->decoder->decode($raw);
+            } catch (RuntimeException) {
+                return false;
+            }
+            if (! is_string($part) || strlen($data) + strlen($part) !== (int) $frame->part['end']
+                || strlen($data) + strlen($part) > $size) {
+                return false;
+            }
+            $data .= $part;
+            $crc = strtolower($frame->trailer['crc32'] ?? '');
+            if ($crc !== '') {
+                if ($whole !== '' && $whole !== $crc) {
+                    return false;
+                }
+                $whole = $crc;
+            }
+        }
+        if (! $slot || $slot !== $total || strlen($data) !== $size
+            || ($whole !== '' && hash('crc32b', $data) !== $whole) || ! str_starts_with($data, "PAR2\0PKT")) {
+            return false;
+        }
+
+        return $this->inspect('volume:'.hash('sha256', $data), $data, true);
+    }
+
+    private function inspect(string $id, string $data, bool $strict = false): bool
+    {
         $this->db->beginTransaction();
         try {
             $pos = 0;
@@ -44,22 +96,36 @@ final class ParityEvidence
                 if (strlen($data) - $p < 64) {
                     break;
                 }
+                if ($strict && $pos !== $p) {
+                    $this->db->rollBack();
+
+                    return false;
+                }
                 $pos = $p + 8;
                 $length = unpack('P', $data, $p + 8)[1];
                 if ($length < 64 || $length % 4 || $length > strlen($data) - $p) {
                     continue;
                 }
-                $pos = $p + $length;
                 if (substr($data, $p + 16, 16) !== md5(substr($data, $p + 32, $length - 32), true)) {
                     continue;
                 }
+                $pos = $p + $length;
                 $set = bin2hex(substr($data, $p + 32, 16));
                 $type = substr($data, $p + 48, 16);
                 $payload = substr($data, $p + 64, $length - 64);
                 $this->packet($set, $type, $payload);
             }
-            $this->db->prepare('INSERT OR IGNORE INTO par_seen VALUES(?)')->execute([hash('sha256', $id)]);
+            if ($strict && $pos !== strlen($data)) {
+                $this->db->rollBack();
+
+                return false;
+            }
+            if (! $strict) {
+                $this->db->prepare('INSERT OR IGNORE INTO par_seen VALUES(?)')->execute([hash('sha256', $id)]);
+            }
             $this->db->commit();
+
+            return true;
         } catch (\Throwable $e) {
             $this->db->rollBack();
             throw $e;
