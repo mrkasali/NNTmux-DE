@@ -9,6 +9,8 @@ use App\Services\Binaries\HeaderParser;
 use App\Services\Yenc\PendingHeaderAudit;
 use App\Services\NNTP\NNTPService;
 use App\Services\Yenc\ArticlePool;
+use App\Services\Yenc\ParityEvidence;
+use App\Services\Yenc\UploadSearch;
 use App\Services\Yenc\StorageTrace;
 use App\Services\Yenc\GroupMetadataIndex;
 use App\Services\Yenc\SkippedSegmentProbe;
@@ -19,7 +21,9 @@ use PDO;
 
 final class YencGroupIndexCommand extends Command
 {
-    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=0} {--trace} {--headers-only} {--worker}';
+    private ?ParityEvidence $parity = null;
+
+    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=0} {--trace} {--patterns} {--headers-only} {--worker}';
 
     protected $description = 'Build a resumable metadata-only u4e index and compare against pending files';
 
@@ -29,8 +33,8 @@ final class YencGroupIndexCommand extends Command
         $mib = filter_var($this->option('mib'), FILTER_VALIDATE_INT);
         $width = filter_var($this->option('workers'), FILTER_VALIDATE_INT);
         $daily = filter_var($this->option('daily-mib'), FILTER_VALIDATE_INT);
-        if ($this->option('headers-only') && ! $this->option('trace')) {
-            $this->error('Use --headers-only with --trace.');
+        if (($this->option('headers-only') || $this->option('patterns')) && ! $this->option('trace')) {
+            $this->error('Use --trace with --patterns or --headers-only.');
 
             return self::FAILURE;
         }
@@ -65,7 +69,9 @@ final class YencGroupIndexCommand extends Command
             return self::FAILURE;
         }
         try {
-            $index = new GroupMetadataIndex(new PDO('sqlite:'.$path), $decoder);
+            $db = new PDO('sqlite:'.$path);
+            $index = new GroupMetadataIndex($db, $decoder);
+            $this->parity = $this->option('patterns') ? new ParityEvidence($db, $decoder) : null;
             $this->line("u4e Filter=strikt Bereich=$group->first_record..$group->last_record");
             $remaining = $daily === 0 ? $mib * 1048576 : $daily * 1048576 - $index->usedToday();
             $ok = true;
@@ -78,8 +84,17 @@ final class YencGroupIndexCommand extends Command
             }
             $this->line('UTC '.json_encode(['charged_bytes' => $index->usedToday(), 'daily_mib' => $daily]));
             $index->pending($this->pendingQuery($group)->select(['p.messageid', 'p.binaries_id', 'p.partnumber', 'b.totalparts', 'p.number', 'b.currentparts'])->cursor());
+            $report = $index->report();
+            if ($this->parity) {
+                $evidence = $this->parity->report($index->almostComplete((int) $group->first_record, (int) $group->last_record), $index->verifiedSingle());
+                foreach ($evidence['files'] as $owner => $file) {
+                    $this->line("Datei $owner ".json_encode($file));
+                }
+                unset($evidence['files']);
+                $this->line('PAR2 '.json_encode($evidence));
+            }
             $this->line('Bestand '.json_encode($index->distribution()));
-            $this->line('Index '.json_encode($index->report()));
+            $this->line('Index '.json_encode($report));
             $this->line('Nur Metadaten. Keine Releases, NZBs oder Zuordnungen geaendert.');
 
             return $ok ? self::SUCCESS : self::FAILURE;
@@ -110,9 +125,12 @@ final class YencGroupIndexCommand extends Command
         };
     }
 
-    private function retrieve(NNTPService $client, GroupMetadataIndex $index, string $id): array
+    private function retrieve(NNTPService $client, GroupMetadataIndex $index, string $id, bool $par = false): array
     {
         $body = $client->rawArticle($id);
+        if ($par && $body !== null) {
+            $this->parity?->observe($id, $body);
+        }
 
         return ['mid' => hash('sha256', $id), 'bytes' => $body === null ? 0 : strlen($body),
             'entry' => $body === null ? null : $index->metadata($body)];
@@ -173,8 +191,26 @@ final class YencGroupIndexCommand extends Command
 
                 return false;
             }
+            $search = $this->parity ? new UploadSearch(new HeaderParser) : null;
+            if ($search) {
+                $owners = array_unique(array_column($index->almostComplete($first, $last), 'binary_id'));
+                foreach (DB::table('parts')->whereIn('binaries_id', $owners)->select('messageid')->cursor() as $part) {
+                    $search->seed($part->messageid);
+                }
+            }
+            if ($search && $owners) {
+                $related = DB::table('binaries as a')->join('binaries as b', 'a.collections_id', '=', 'b.collections_id')
+                    ->join('parts as p', 'p.binaries_id', '=', 'b.id')
+                    ->whereIn('a.id', $owners)->where('b.name', 'like', '%.par2%')
+                    ->whereBetween('p.number', [$first, $last])->select(['p.number', 'p.messageid', 'p.size', 'b.name'])
+                    ->distinct()->orderBy('p.number')->limit(256)->cursor();
+                foreach ($related as $part) {
+                    $search->consider([['Number' => $part->number, 'Message-ID' => $part->messageid,
+                        'Bytes' => $part->size, 'Subject' => $part->name]], $group->name, null, []);
+                }
+            }
             if ($trace) {
-                $this->line('Gruppe '.json_encode($trace->overview($client, $index, $group->name, $first, $last)));
+                $this->line('Gruppe '.json_encode($trace->overview($client, $index, $group->name, $first, $last, $search)));
                 $replay = $index->replayAnchors($first, $last);
                 foreach ($replay as $prior) {
                     $low = max($first, $prior['num'] - 32);
@@ -209,8 +245,10 @@ final class YencGroupIndexCommand extends Command
                 foreach ($anchors as $anchorRow) {
                     $center = (int) $anchorRow['num'];
                     $owner = (int) $anchorRow['binary_id'];
-                    $low = max($first, $center - ($trace ? 128 : 32));
-                    $top = min($last, $center + ($trace ? 128 : 32));
+                    $predicted = $search ? UploadSearch::predict($index->slots($owner), $anchorRow['gap']) : null;
+                    $radius = $search ? min(512, max(128, abs(($predicted ?? $center) - $center) + 32)) : ($trace ? 128 : 32);
+                    $low = max($first, $center - $radius);
+                    $top = min($last, $center + $radius);
                     $rows = $client->getXOVER("$low-$top");
                     if (! is_array($rows)) {
                         $this->error('XOVER failed during targeted audit.');
@@ -227,6 +265,37 @@ final class YencGroupIndexCommand extends Command
                     $local += DB::table('parts')->whereBetween('number', [$low, $top])->pluck('messageid')
                         ->mapWithKeys(static fn ($id) => [trim($id, '<> ') => true])->all();
                     $scores = $audit->inspect($center, $windowRows, $index->slots($owner), $local, $group->name, $top - $low + 1, $trace ? $index : null);
+                    if ($search && $scores) {
+                        $search->consider($windowRows, $group->name, $predicted, $windowRows[$center]);
+                        if ($predicted === null) {
+                            $step = intdiv($index->overviewOffset(), 512);
+                            $offset = 129 + 256 * intdiv(max(0, $step - 1), 2);
+                            $edge = $center + ($step % 2 ? $offset : -$offset);
+                            $start = max($first, $step % 2 ? $edge : $edge - 255);
+                            $stop = min($last, $step % 2 ? $edge + 255 : $edge);
+                            if ($start <= $stop) {
+                                $extraRows = $client->getXOVER("$start-$stop");
+                                if (! is_array($extraRows)) {
+                                    $this->error('Extended overview failed.');
+
+                                    return false;
+                                }
+                                $search->consider($extraRows, $group->name, null, $windowRows[$center]);
+                            }
+                        }
+                        if ($predicted !== null && $predicted >= $first && $predicted <= $last) {
+                            $search->stats['stride_predictions']++;
+                            if ($predicted < $low || $predicted > $top) {
+                                $extraRows = $client->getXOVER(max($first, $predicted - 32).'-'.min($last, $predicted + 32));
+                                if (! is_array($extraRows)) {
+                                    $this->error('Prediction overview failed.');
+
+                                    return false;
+                                }
+                                $search->consider($extraRows, $group->name, $predicted, $windowRows[$center]);
+                            }
+                        }
+                    }
                     if ($trace && $scores && ! isset($seenOwners[$owner])) {
                         $seenOwners[$owner] = true;
                         // Verify every known slot too, otherwise a complete CRC is impossible.
@@ -246,6 +315,17 @@ final class YencGroupIndexCommand extends Command
                     foreach ($scores as $number => $score) {
                         $targets[$number] = $windowRows[$number];
                         $ranking[$number] = max($weight * 30000 + $score, $ranking[$number] ?? 0);
+                    }
+                }
+                if ($search) {
+                    $hits = $search->candidates($index, $this->parity);
+                    $this->line('Muster '.json_encode($search->stats + ['selected' => count($hits)]));
+                    $local += DB::table('parts')->whereIn('number', array_keys($hits))->pluck('messageid')
+                        ->mapWithKeys(static fn ($id) => [trim($id, '<> ') => true])->all();
+                    $priority = 3000000;
+                    foreach ($hits as $number => $row) {
+                        $targets[$number] = $row;
+                        $ranking[$number] = $priority--;
                     }
                 }
                 if (! $trace && isset($owner)) {
@@ -296,11 +376,12 @@ final class YencGroupIndexCommand extends Command
                             $near[$j] = true;
                         }
                     }
-                    if ($index->known($id)) {
+                    $par = $search && UploadSearch::parity($subject);
+                    if ($par ? $this->parity->seen($id) : $index->known($id)) {
                         $stats['cached']++;
                         continue;
                     }
-                    $queue[$id] = ['id' => $id, 'n' => $n, 'size' => $size, 'priority' => $priority,
+                    $queue[$id] = ['par' => $par, 'id' => $id, 'n' => $n, 'size' => $size, 'priority' => $priority,
                         'counterless' => ! isset($local[$id]) && SkippedSegmentProbe::noCounter($subject)];
                 }
                 foreach ($queue as $key => $candidate) {
@@ -320,6 +401,10 @@ final class YencGroupIndexCommand extends Command
                     $reserve = 0;
                     while (isset($queue[$pos]) && count($batch) < $width && $stats['attempts'] + count($batch) < $limit) {
                         $item = $queue[$pos];
+                        // PAR2 packets stay in the parent and never cross worker pipes.
+                        if ($batch && $item['par']) {
+                            break;
+                        }
                         if ($charged + $reserve + $item['size'] > $budget) {
                             break;
                         }
@@ -338,7 +423,7 @@ final class YencGroupIndexCommand extends Command
                     $index->charge($reserve);
                     $charged += $reserve;
                     $stats['attempts'] += count($batch);
-                    $results = $pool->fetch(array_column($batch, 'id'), fn ($id) => $this->retrieve($client, $index, $id));
+                    $results = $pool->fetch(array_column($batch, 'id'), fn ($id) => $this->retrieve($client, $index, $id, $batch[0]['par']));
                     $failed = false;
                     foreach ($batch as $i => $item) {
                         $result = $results[$i];

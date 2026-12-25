@@ -107,7 +107,7 @@ final class StorageTrace
         return $ranges;
     }
 
-    public function overview(object $client, GroupMetadataIndex $index, string $group, int $first, int $last): array
+    public function overview(object $client, GroupMetadataIndex $index, string $group, int $first, int $last, ?UploadSearch $search = null): array
     {
         $offset = $index->overviewOffset();
         $ranges = self::ranges($first, $last, $offset);
@@ -123,6 +123,7 @@ final class StorageTrace
                 throw new RuntimeException('Group header overview failed');
             }
             $this->parser->reset();
+            $search?->consider($rows, $group);
             $stats['rows'] += count($rows);
             $result = $this->parser->parse($rows, $group);
             $stats['subject_rejected'] += $result['notYEnc'];

@@ -7,6 +7,7 @@ param(
     [ValidateRange(1,100)][int]$Passes = 4,
     [switch]$Audit,
     [switch]$Trace,
+    [switch]$Patterns,
     [switch]$HeadersOnly,
     [switch]$ReportOnly
 )
@@ -14,12 +15,13 @@ $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '../..')
 try {
     $options = @('compose','--profile','indexing','run','--rm','--no-deps','-T','--entrypoint','php')
-    foreach ($path in @('app/Services/Yenc/StorageTrace.php','app/Services/Yenc/PendingHeaderAudit.php','app/Services/Yenc/ArticlePool.php','app/Services/Yenc/GroupMetadataIndex.php','app/Services/Yenc/SkippedSegmentProbe.php','app/Console/Commands/YencGroupIndexCommand.php')) {
+    foreach ($path in @('app/Services/Yenc/UploadSearch.php','app/Services/Yenc/ParityEvidence.php','app/Services/Yenc/StorageTrace.php','app/Services/Yenc/PendingHeaderAudit.php','app/Services/Yenc/ArticlePool.php','app/Services/Yenc/GroupMetadataIndex.php','app/Services/Yenc/SkippedSegmentProbe.php','app/Console/Commands/YencGroupIndexCommand.php')) {
         $file = (Resolve-Path -LiteralPath (Join-Path 'src' $path)).Path
         $options += @('--volume',($file + ':/app/' + $path + ':ro'))
     }
     $options += @('web','/app/artisan','nntmux:yenc-index',("--limit=" + $Limit),("--mib=" + $MiB),("--workers=" + $Workers),("--daily-mib=" + $DailyMiB),'--no-interaction')
-    if ($Trace -or $HeadersOnly) { $options += '--trace' }
+    if ($Patterns) { $options += '--patterns' }
+    if ($Trace -or $HeadersOnly -or $Patterns) { $options += '--trace' }
     if ($HeadersOnly) { $options += '--headers-only' }
     if ($Audit) { $options += '--audit' }
     if ($ReportOnly) {

@@ -4,6 +4,31 @@
 
 ## Betrieb
 
+### Upload-Muster und PAR2
+
+`.\src\scripts\Yenc-U4E.ps1 -Patterns` aktiviert die erweiterte Prüfung
+(`--trace --patterns`). Der strenge DE-Modus bleibt Voraussetzung. Die Suche
+vergleicht Message-IDs mit gleichem Textanteil und Domain bei variablen Ziffern.
+Sie nutzt die gruppenweiten Stichproben, benachbarte Positionen, Zeit und Größe.
+Bei mehreren bekannten Teilen wird ein Abstand oder ein Mittelpunkt geschätzt.
+Bei einem einzelnen Teil prüft jeder Lauf einen weiteren Bereich abwechselnd
+oberhalb und unterhalb. Pro Lauf kommen bis zu 96 zusätzliche Kandidaten in
+Betracht, darunter bis zu 32 PAR2-Kandidaten. Das gemeinsame BODY-Budget gilt weiter.
+
+Datei zeigt die interne ID, die fehlende Position (gap) und die Anzahl lokal
+zugeordneter, im Index überprüfter Segmente (checked). split meldet einen
+Kandidaten mit übereinstimmender yEnc-Kennung für die Lücke unter einer anderen
+wartenden ID. protected setzt einen passenden Dateinamen und eine passende Größe
+im geschützten Teil eines PAR2-Satzes voraus. blocks_for_gap vergleicht nur die
+Zahl verschiedener geprüfter Reparaturblöcke mit den von dieser Lücke betroffenen
+Blöcken. Weitere Schäden im Satz können eine Reparatur verhindern.
+
+Die Diagnose liest vollständige Pakete innerhalb einzelner dekodierter Artikel
+mit erkennbarem PAR2-Betreff. Über Artikelgrenzen verteilte Pakete bleiben offen.
+Es erfolgt keine Rekonstruktion. Nur crc bestätigt eine lückenlose Zuordnung
+mit Gesamtprüfsumme. Es werden keine produktiven Dateien oder NZBs geändert.
+Paketformat gemäß [PAR 2.0](https://parchive.sourceforge.net/docs/specifications/parity-volume-spec/article-spec.html).
+
 ### Speicherprüfung und Einzellücken
 
 `.\src\scripts\Yenc-U4E.ps1 -Trace` startet die Speicherprüfung.

@@ -11,6 +11,13 @@ use RuntimeException;
 /** One private SQLite file per group. No article bodies, subjects, posters or cleartext names. */
 final class GroupMetadataIndex
 {
+    private array $verifiedSingle = [];
+
+    public function verifiedSingle(): array
+    {
+        return $this->verifiedSingle;
+    }
+
     public function __construct(private PDO $db, private YencService $decoder)
     {
         $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -282,6 +289,7 @@ final class GroupMetadataIndex
     /** @return array<string,int> */
     public function report(): array
     {
+        $this->verifiedSingle = [];
         $stats = ['pending_binaries' => (int) $this->db->query('SELECT COUNT(DISTINCT binary_id) FROM pending')->fetchColumn(),
             'pending_identities' => 0, 'pending_with_candidates' => 0, 'pending_gaps' => 0,
             'cached_articles' => (int) $this->db->query('SELECT COUNT(*) FROM segments')->fetchColumn(),
@@ -293,7 +301,7 @@ final class GroupMetadataIndex
             FROM segments s LEFT JOIN pending p ON p.mid=s.mid
             WHERE s.identity IS NOT NULL ORDER BY s.identity,s.slot');
         $file = null;
-        $finish = static function () use (&$file, &$stats): void {
+        $finish = function () use (&$file, &$stats): void {
             if (! $file) {
                 return;
             }
@@ -318,7 +326,10 @@ final class GroupMetadataIndex
                     // Some local slots have no verified match yet, or refer to another file.
                     $stats['pending_inconclusive']++;
                 } elseif ($file['owner'] !== null) {
-                    $stats['one_gap_crc_verified'] += (int) ($file['expected'] + 1 === $file['total']);
+                    if ($file['expected'] + 1 === $file['total']) {
+                        $stats['one_gap_crc_verified']++;
+                        $this->verifiedSingle[$file['owner']] = true;
+                    }
                     if ($file['missing'] === 0) {
                         return;
                     }
