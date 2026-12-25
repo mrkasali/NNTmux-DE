@@ -72,7 +72,10 @@ final class HeaderParser
             }
 
             // Parse subject to get base name and part/total like "(12/45)"
-            if (! preg_match('/^\s*(?!Usenet Index Post)(.+?)\s+\((\d+)\/(\d+)\)/', $header['Subject'], $matches)) {
+            // A parenthesized file counter can precede the filename. Never split
+            // there when the subject supplies an explicit yEnc segment counter.
+            if (! preg_match('/^\s*(?!Usenet Index Post)(.+?\byEnc)\s+\((\d+)\/(\d+)\)/i', $header['Subject'], $matches)
+                && ! preg_match('/^\s*(?!Usenet Index Post)(.+?)\s+\((\d+)\/(\d+)\)/', $header['Subject'], $matches)) {
                 $this->notYEnc++;
 
                 continue;

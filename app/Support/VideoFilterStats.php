@@ -24,6 +24,10 @@ final class VideoFilterStats
         'maxSize' => 'Über Maximalgröße', 'minFiles' => 'Zu wenige Dateien',
         'sample' => 'Nur Sample', 'segments' => 'Fehlerhafte Segmente',
         'incomplete' => 'Unvollständig', 'held' => 'Zurückgestellt',
+        'invalid_parts' => 'Ungültige Segmentzahl oder keine Segmente',
+        'no_files' => 'Keine zählbaren Dateien',
+        'missing_parts' => 'Segmente fehlen', 'missing_files' => 'Dateien fehlen',
+        'file_gap' => 'Lücke in den Dateinummern', 'volume_gap' => 'Archivteil fehlt',
     ];
 
     /** @var array<string,int> */

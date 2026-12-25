@@ -59,20 +59,31 @@ final class CollectionCompletion
 
     public function eligible(int $declaredFiles, int $threshold, string $subject = ''): bool
     {
+        return $this->holdReason($declaredFiles, $threshold, $subject) === null;
+    }
+
+    public function holdReason(int $declaredFiles, int $threshold, string $subject = ''): ?string
+    {
         // Split sets have no parity data to recover missing segments.
         if ($threshold < 100 && str_contains($subject, '__NZBSPLIT__') && config('nntmux.nzbsplit_require_complete_sets', true)) {
             $threshold = 100;
         }
-        if ($this->invalid || $this->files === 0 || $this->received * 100 < $threshold * $this->expected) {
-            return false;
+        if ($this->invalid) {
+            return 'invalid_parts';
+        }
+        if ($this->files === 0) {
+            return 'no_files';
+        }
+        if ($this->received * 100 < $threshold * $this->expected) {
+            return 'missing_parts';
         }
         if ($this->files < $declaredFiles) {
-            return false;
+            return 'missing_files';
         }
         if ($this->numbered !== []) {
             for ($file = 1; $file <= $declaredFiles; $file++) {
                 if (! isset($this->numbered[$file])) {
-                    return false;
+                    return 'file_gap';
                 }
             }
         }
@@ -80,11 +91,11 @@ final class CollectionCompletion
         foreach ($this->volumes as $volumes) {
             $numbers = array_keys($volumes);
             if (max($numbers) - min($numbers) + 1 > count($numbers)) {
-                return false;
+                return 'volume_gap';
             }
         }
 
-        return true;
+        return null;
     }
 
     /**
@@ -95,40 +106,48 @@ final class CollectionCompletion
      */
     public static function holdIncomplete(array $ids, CollectionFileCheckStatus $status, int $threshold): void
     {
-        if (config('nntmux.german_video_only')) {
+        $strict = (bool) config('nntmux.german_video_only');
+        if ($strict) {
             $threshold = 100;
         }
         $rows = DB::table('collections as c')
             ->leftJoin('binaries as b', 'b.collections_id', '=', 'c.id')
             ->whereIn('c.id', $ids)->where('c.filecheck', $status->value)
-            ->select(['c.id', 'c.totalfiles', 'b.name', 'b.filenumber', 'b.totalparts', 'b.currentparts'])
+            ->select(['c.id', 'c.groups_id', 'c.totalfiles', 'b.name', 'b.filenumber', 'b.totalparts', 'b.currentparts'])
             ->when($threshold < 100, static fn ($query) => $query->addSelect('c.subject'))
             ->orderBy('c.id')->cursor();
 
         $held = [];
+        $metrics = $strict ? new \App\Support\VideoFilterStats : null;
+        $group = 0;
         $previous = null;
         $declared = 0;
         $subject = '';
         $coverage = new self;
         foreach ($rows as $row) {
             if ($previous !== (int) $row->id) {
-                if ($previous !== null && ! $coverage->eligible($declared, $threshold, $subject)) {
+                if ($previous !== null && ($reason = $coverage->holdReason($declared, $threshold, $subject)) !== null) {
                     $held[] = $previous;
+                    $metrics?->count('Vollständigkeit', $group, $reason);
                 }
                 $previous = (int) $row->id;
                 $declared = (int) $row->totalfiles;
+                $group = (int) $row->groups_id;
                 $subject = (string) ($row->subject ?? '');
                 $coverage = new self;
             }
             $coverage->add((string) $row->name, (int) $row->filenumber, (int) $row->totalparts, (int) $row->currentparts);
         }
-        if ($previous !== null && ! $coverage->eligible($declared, $threshold, $subject)) {
+        if ($previous !== null && ($reason = $coverage->holdReason($declared, $threshold, $subject)) !== null) {
             $held[] = $previous;
+            $metrics?->count('Vollständigkeit', $group, $reason);
         }
         if ($held !== []) {
             $affected = DB::table('collections')->whereIn('id', $held)->where('filecheck', $status->value)
                 ->update(['filecheck' => CollectionFileCheckStatus::PendingCompletion->value]);
-            if ($affected > 0 && config('nntmux.german_video_only')) {
+            if ($affected === count($held)) {
+                $metrics?->flush();
+            } elseif ($affected > 0 && $strict) {
                 \App\Support\VideoFilterStats::event('Vollständigkeit', 0, 'held', $affected);
             }
         }
