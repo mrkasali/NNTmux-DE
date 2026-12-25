@@ -1,0 +1,70 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Support;
+
+use App\Models\Category;
+
+final class GermanVideo
+{
+    private const CATEGORIES = [
+        Category::MOVIE_FOREIGN, Category::MOVIE_OTHER, Category::MOVIE_SD,
+        Category::MOVIE_HD, Category::MOVIE_UHD, Category::MOVIE_3D,
+        Category::MOVIE_BLURAY, Category::MOVIE_DVD, Category::MOVIE_WEBDL,
+        Category::MOVIE_X265, Category::TV_WEBDL, Category::TV_FOREIGN,
+        Category::TV_SD, Category::TV_HD, Category::TV_UHD, Category::TV_OTHER,
+        Category::TV_ANIME, Category::TV_DOCU, Category::TV_X265,
+    ];
+
+    public static function excludedGroup(string $group): bool
+    {
+        return preg_match('~(?:^|[._-])(?:xxx|adult|erotica|erotik|porn\w*|sex|audio|music|musik|mp3|flac|sounds|audiobooks?|hoerbuecher|ebooks?|warez|apps|games|software|sports?)(?:[._-]|$)~i', $group) === 1;
+    }
+
+    /** @param array<string,mixed> $row */
+    public static function acceptsDocument(array $row): bool
+    {
+        return self::allows((int) ($row['categories_id'] ?? 0), (string) ($row['searchname'] ?? ''),
+            (string) ($row['name'] ?? ''), (string) ($row['group_name'] ?? ''),
+            (int) ($row['passwordstatus'] ?? 0), (string) ($row['media_audio_language'] ?? ''));
+    }
+
+    public static function allows(int $category, string $title, string $source, string $group = '', int $password = 0, string $audio = ''): bool
+    {
+        if ($password > 0 || ! in_array($category, self::CATEGORIES, true) || self::excludedGroup($group)) {
+            return false;
+        }
+
+        $text = $title.' '.$source;
+        if (preg_match('~(?<![\pL\pN])(?:xxx|porn\w*|adult|erotik|erotica|hentai|sex|hardcore|onlyfans|18plus|audiobook|hörbuch|hoerbuch|podcast|soundtrack|ost|musicvideo|musikvideo|audio[ ._-]*only|tonspur|subpack|subfix|untertitel\w*|sample|trailer|sports?|bundesliga|ufc|wwe|nba|nfl|formula[ ._-]?1)(?![\pL\pN])|\.(?:mp3|flac|m4a|m4b|wav|ogg|srt|idx|sub|epub|pdf|exe|apk)\b~iu', $text) !== 0) {
+            return false;
+        }
+
+        // Prefer track metadata when the track language is known.
+        $audio = trim(preg_replace('~\b(?:und|unknown|undefined|zxx|n/a)\b~i', '', $audio) ?? '', " \t,;/");
+        if ($audio !== '' && ! preg_match('~\b(?:de|ger|deu|german|deutsch)\b~i', $audio)) {
+            return false;
+        }
+
+        foreach ([$title, $source] as $name) {
+            $name = preg_replace('~\balt\.binaries\.[\w.-]+|(?:subtitles?|subs?|ut|omu)[ ._:=\-]*(?:german|deutsch|deu|ger)\b~i', ' ', $name) ?? '';
+            if ($audio === '' && (! GermanContent::matches($name) || preg_match('~(?:german|deu|ger|deutsch)[ ._-]*(?:sub(?:s|bed|titles?)?|ut|untertitel)|\b(?:omu|german[ ._-]*forced)\b~i', $name))) {
+                continue;
+            }
+            if ($audio === '' && preg_match('~^(?:the[ ._-]+|a[ ._-]+)?german[ ._-]+[a-z]{3,}[ ._-]+(?:19|20)\d{2}\b~i', $name)
+                && ! GermanContent::matches(substr($name, (int) stripos($name, 'german') + 6))) {
+                continue;
+            }
+            if (! preg_match('~(?<![a-z0-9])(?:480[pi]|576[pi]|720[pi]|1080[pi]|2160[pi]|4k|uhd|[xh][ ._-]?26[45]|hevc|avc|xvid|divx|blu[ ._-]?ray|bd(?:rip|remux)|dvd(?:rip|scr|[59])?|web[ ._-]?(?:dl|rip)|hdtv|mkv|mp4|avi|m2ts)(?![a-z0-9])~i', $name)) {
+                continue;
+            }
+            if ($category < 3000 || in_array($category, [Category::TV_DOCU, Category::TV_ANIME], true)
+                || preg_match('~(?<![a-z0-9])(?:s\d{1,3}(?:[ ._-]?e\d{1,4})?|\d{1,2}x\d{1,3}|(?:staffel|season|episode|folge)[ ._-]*\d+|complete)(?![a-z])~i', $name)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

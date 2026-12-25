@@ -15,6 +15,7 @@ use App\Services\Categorization\CategorizationService;
 use App\Services\Configuration\ConfigurationProvider;
 use App\Services\ReleaseCleaningService;
 use App\Services\Releases\ReleaseDuplicateFinder;
+use App\Support\GermanVideo;
 use App\Support\Utf8;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -386,6 +387,9 @@ class NzbImportService
             $groupArr = [];
             foreach ($file->groups->group as $group) {
                 $group = $this->normalizeGroupName($group);
+                if (config('nntmux.german_video_only') && GermanVideo::excludedGroup($group)) {
+                    return NzbImportStatus::Blacklisted;
+                }
 
                 // If group_id is -1 try to get a group_id.
                 if ($groupID === -1) {
@@ -608,6 +612,12 @@ class NzbImportService
                 sourceName: (string) $subject,
             );
             $categoryId = (int) $determinedCategory['categories_id'];
+        }
+
+        if (config('nntmux.german_video_only') && ! GermanVideo::allows(
+            (int) $categoryId, $escapedSearchName, (string) $escapedSubject, (string) $nzbDetails['groupName']
+        )) {
+            return NzbImportStatus::Blacklisted;
         }
 
         $relID = Release::insertRelease(

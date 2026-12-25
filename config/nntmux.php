@@ -1,6 +1,8 @@
 <?php
 
 return [
+    'german_video_only' => env('GERMAN_VIDEO_ONLY', true),
+    'purge_non_german_video' => env('PURGE_NON_GERMAN_VIDEO', false),
     'db_name' => env('DB_DATABASE', 'nntmux'),
     'items_per_page' => env('ITEMS_PER_PAGE', 50),
     'items_per_cover_page' => env('ITEMS_PER_COVER_PAGE', 20),

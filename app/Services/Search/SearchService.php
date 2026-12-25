@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Search;
 
 use App\Enums\SecondarySearchIndex;
+use App\Support\GermanVideo;
 use App\Services\Search\Contracts\SearchDriverInterface;
 use App\Services\Search\Contracts\SearchServiceInterface;
 use App\Services\Search\Drivers\ElasticSearchDriver;
@@ -149,6 +150,9 @@ class SearchService extends Manager implements SearchServiceInterface
      */
     public function insertRelease(array $parameters): void
     {
+        if (config('nntmux.german_video_only') && ! GermanVideo::acceptsDocument($parameters)) {
+            return;
+        }
         $this->driver()->insertRelease($parameters);
     }
 
@@ -288,6 +292,12 @@ class SearchService extends Manager implements SearchServiceInterface
      */
     public function bulkInsertReleases(array $releases): array
     {
+        if (config('nntmux.german_video_only')) {
+            $releases = array_values(array_filter($releases, GermanVideo::acceptsDocument(...)));
+            if ($releases === []) {
+                return ['success' => 0, 'errors' => 0];
+            }
+        }
         return $this->driver()->bulkInsertReleases($releases);
     }
 

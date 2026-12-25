@@ -16,11 +16,12 @@ final class ReleaseCreationResult extends Data
     public function __construct(
         public int $added = 0,
         public int $dupes = 0,
+        public int $filtered = 0,
     ) {}
 
     public function total(): int
     {
-        return $this->added + $this->dupes;
+        return $this->added + $this->dupes + $this->filtered;
     }
 
     public function hasAddedReleases(): bool

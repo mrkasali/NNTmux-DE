@@ -9,8 +9,18 @@ use App\Models\UserActivityStat;
 use App\Models\UserDownload;
 use App\Models\UserRequest;
 use App\Services\Trending\TrendingRollupService;
+use App\Services\GermanVideoCleanup;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Foundation\Inspiring;
 use Illuminate\Support\Facades\Schedule;
+
+Artisan::command('de:video-filter {--apply}', function () {
+    $this->line(json_encode(app(GermanVideoCleanup::class)->run((bool) $this->option('apply')), JSON_THROW_ON_ERROR));
+});
+
+if (config('nntmux.german_video_only') && config('nntmux.purge_non_german_video')) {
+    Schedule::command('de:video-filter --apply')->hourly()->withoutOverlapping();
+}
 
 /*
 |--------------------------------------------------------------------------

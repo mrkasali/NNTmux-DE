@@ -1281,6 +1281,11 @@ class ElasticSearchDriver implements SearchDriverInterface
 
         try {
             $release = ReleaseIndexProjection::forId((int) $releaseID);
+            if ($release !== null && config('nntmux.german_video_only') && ! \App\Support\GermanVideo::acceptsDocument($release)) {
+                $this->deleteRelease((int) $releaseID);
+
+                return;
+            }
 
             if ($release === null) {
                 Log::warning('ElasticSearch: Release not found for update, removing from index', ['id' => $releaseID]);

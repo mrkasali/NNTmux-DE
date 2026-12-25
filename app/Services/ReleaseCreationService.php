@@ -21,6 +21,7 @@ use App\Services\NameFixing\SpamPrefixedFilenameCleanerService;
 use App\Services\Nzb\NzbService;
 use App\Services\Releases\ReleaseDuplicateFinder;
 use App\Support\Database\RawSql;
+use App\Support\GermanVideo;
 use App\Support\SqlError;
 use App\Support\Utf8;
 use App\Traits\DetectsHashedNames;
@@ -66,7 +67,7 @@ class ReleaseCreationService
     /**
      * Create releases from complete collections.
      *
-     * @return array{added:int,dupes:int}
+     * @return array{added:int,dupes:int,filtered:int}
      *
      * @throws \Throwable
      */
@@ -76,6 +77,7 @@ class ReleaseCreationService
         $categorize = new CategorizationService;
         $returnCount = 0;
         $duplicate = 0;
+        $filtered = 0;
 
         if ($echoCLI) {
             cli()->header('Process Releases -> Create releases from complete collections.');
@@ -266,6 +268,23 @@ class ReleaseCreationService
                     $releaseData['passwordstatus'] = $passwordStatus;
                 }
 
+                if (config('nntmux.german_video_only') && ! GermanVideo::allows(
+                    (int) $releaseData['categories_id'], $searchName, (string) $collection->subject,
+                    (string) $collection->gname, (int) $passwordStatus
+                )) {
+                    $claimed = DB::table('collections')->where('id', $collection->id)
+                        ->whereNull('releases_id')->where('filecheck', CollectionFileCheckStatus::Sized->value)
+                        ->update(['filecheck' => CollectionFileCheckStatus::Delete->value]);
+                    if ($claimed === 1) {
+                        $this->collectionCleanupService->deleteCollectionsAndDescendants(
+                            [(int) $collection->id], 'German video filter', $echoCLI
+                        );
+                        $filtered++;
+                    }
+
+                    continue;
+                }
+
                 $releaseID = $this->insertReleaseClaimingCollection($releaseData, (int) $collection->id);
 
                 if ($releaseID !== null) {
@@ -325,7 +344,7 @@ class ReleaseCreationService
             );
         }
 
-        return ['added' => $returnCount, 'dupes' => $duplicate];
+        return ['added' => $returnCount, 'dupes' => $duplicate, 'filtered' => $filtered];
     }
 
     /**
