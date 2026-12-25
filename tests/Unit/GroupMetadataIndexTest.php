@@ -67,4 +67,32 @@ final class GroupMetadataIndexTest extends TestCase
         $index->checkpoint(123);
         self::assertSame(123, $index->cursor(456));
     }
+
+    public function test_daily_reservations_survive_reopening_and_expire_in_utc(): void
+    {
+        $db = new PDO('sqlite::memory:');
+        $index = new GroupMetadataIndex($db, new YencService);
+        $db->exec("INSERT INTO daily VALUES('2001-01-01',1000)");
+        self::assertSame(0, $index->usedToday());
+        $index->charge(1024);
+        $index->charge(2048);
+        self::assertSame(3072, (new GroupMetadataIndex($db, new YencService))->usedToday());
+        $this->expectException(\InvalidArgumentException::class);
+        $index->charge(-1);
+    }
+
+    public function test_name_priority_requires_a_current_anchor_and_never_confirms_a_file(): void
+    {
+        $index = $this->index();
+        self::assertSame(2, $index->priority('a@test', 'opaque'));
+        self::assertSame(0, $index->priority('b@test', '"film.rar"'));
+        $index->record('a@test', 10, false, YencArticles::part('ab', 'film.rar', 6, 1, 1, 3));
+        self::assertSame(3, $index->priority('b@test', '"film.rar" yEnc'));
+        self::assertSame(0, $index->priority('b@test', '"other.rar"'));
+        self::assertSame(1, $index->report()['pending_identities']);
+        self::assertSame(2, $index->report()['pending_gaps']);
+        self::assertSame(0, $index->report()['verified_pending_files']);
+        $index->pending([]);
+        self::assertSame(0, $index->priority('b@test', '"film.rar"'));
+    }
 }

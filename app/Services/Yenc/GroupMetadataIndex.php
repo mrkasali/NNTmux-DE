@@ -20,9 +20,47 @@ final class GroupMetadataIndex
         );
         CREATE INDEX IF NOT EXISTS file_position ON segments(identity,slot);
         CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY, next_num INTEGER);
+        CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, used INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS names (identity TEXT PRIMARY KEY, digest TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS name_digest ON names(digest);
         CREATE TEMP TABLE IF NOT EXISTS pending (mid TEXT, binary_id INTEGER, slot INTEGER, total INTEGER);
         CREATE INDEX IF NOT EXISTS temp.pending_id ON pending(mid);
         CREATE INDEX IF NOT EXISTS temp.pending_owner ON pending(binary_id)');
+    }
+
+    public function usedToday(): int
+    {
+        return (int) $this->db->query("SELECT used FROM daily WHERE day=date('now')")->fetchColumn();
+    }
+
+    /** Single writer under the index lock. Reserve before dispatch, including failed attempts. */
+    public function charge(int $bytes): void
+    {
+        if ($bytes < 1) {
+            throw new \InvalidArgumentException('Positive charge required');
+        }
+        $this->db->prepare("INSERT INTO daily VALUES(date('now'),?)
+            ON CONFLICT(day) DO UPDATE SET used=used+excluded.used")->execute([$bytes]);
+    }
+
+    /** Priority is only a search hint. A subject never establishes ownership. */
+    public function priority(string $id, string $subject): int
+    {
+        $q = $this->db->prepare('SELECT 1 FROM pending WHERE mid=?');
+        $q->execute([hash('sha256', $id)]);
+        if ($q->fetchColumn()) {
+            return 2;
+        }
+        if (preg_match('/"([^"]{1,512})"/', $subject, $m)) {
+            $q = $this->db->prepare('SELECT 1 FROM names n JOIN segments s ON s.identity=n.identity
+                JOIN pending p ON p.mid=s.mid WHERE n.digest=? LIMIT 1');
+            $q->execute([hash('sha256', $m[1])]);
+            if ($q->fetchColumn()) {
+                return 3;
+            }
+        }
+
+        return 0;
     }
 
     public function cursor(int $last): int
@@ -60,7 +98,18 @@ final class GroupMetadataIndex
         if ($this->known($id)) {
             return 'cached';
         }
-        $entry = $this->metadata($body);
+        return $this->storeMetadata($id, $number, $counterless, $this->metadata($body));
+    }
+
+    public function storeMetadata(string $id, int $number, bool $counterless, ?array $entry): string
+    {
+        if ($this->known($id)) {
+            return 'cached';
+        }
+        if ($entry !== null) {
+            $digest = array_pop($entry);
+            $this->db->prepare('INSERT OR IGNORE INTO names VALUES(?,?)')->execute([$entry[0], $digest]);
+        }
         $this->db->prepare('INSERT INTO segments VALUES(?,?,?,?,?,?,?,?,?,?,?)')
             ->execute([hash('sha256', $id), $number, (int) $counterless, ...($entry ?? array_fill(0, 8, null))]);
 
@@ -68,7 +117,7 @@ final class GroupMetadataIndex
     }
 
     /** @return list<int|string>|null */
-    private function metadata(string $body): ?array
+    public function metadata(string $body): ?array
     {
         $f = ArticleFrame::parse($body);
         if (! $f?->part || ! isset($f->header['total']) || trim($f->header['name']) === ''
@@ -93,7 +142,7 @@ final class GroupMetadataIndex
         }
 
         return [hash('sha256', $f->header['name']."\0".$size), $size, $slot, $total, $lo, $hi,
-            hash('crc32b', $data), $whole];
+            hash('crc32b', $data), $whole, hash('sha256', $f->header['name'])];
     }
 
     /** Combine independently validated CRC32B values in byte order (zlib convention). */
@@ -138,7 +187,9 @@ final class GroupMetadataIndex
     /** @return array<string,int> */
     public function report(): array
     {
-        $stats = ['cached_articles' => (int) $this->db->query('SELECT COUNT(*) FROM segments')->fetchColumn(),
+        $stats = ['pending_binaries' => (int) $this->db->query('SELECT COUNT(DISTINCT binary_id) FROM pending')->fetchColumn(),
+            'pending_identities' => 0, 'pending_with_candidates' => 0, 'pending_gaps' => 0,
+            'cached_articles' => (int) $this->db->query('SELECT COUNT(*) FROM segments')->fetchColumn(),
             'valid_parts' => 0, 'pending_parts' => 0, 'counterless_parts' => 0, 'conflicts' => 0,
             'pending_inconclusive' => 0, 'partial' => 0, 'coverage_only' => 0, 'verified_files' => 0, 'adjacent_hints' => 0,
             'verified_pending_files' => 0, 'verified_counterless_slots' => 0];
@@ -155,6 +206,11 @@ final class GroupMetadataIndex
             if ($file['bad'] || ($complete && $file['whole'] !== '' && sprintf('%08x', $file['crc']) !== $file['whole'])) {
                 $stats['conflicts']++;
                 return;
+            }
+            if ($file['owner'] !== null) {
+                $stats['pending_identities']++;
+                $stats['pending_with_candidates'] += (int) ($file['missing'] > 0);
+                $stats['pending_gaps'] += $file['total'] - $file['count'];
             }
             $stats['adjacent_hints'] += $file['hints'];
             if (! $complete) {

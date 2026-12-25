@@ -4,6 +4,30 @@
 
 ## Betrieb
 
+Im Windows-Docker-Verzeichnis mit dem Fork unter `src` startet
+`.\src\scripts\Yenc-U4E.ps1 -Workers 2 -Passes 4 -MiB 512 -DailyMiB 2048`
+bis zu vier aufeinanderfolgende Läufe. Der nächste Aufruf setzt den Index fort.
+Es gibt keinen dauerhaft laufenden Dienst. Mit `-ReportOnly` erfolgt ein lokaler Abgleich.
+Die Verbindungen zählen zusätzlich zum normalen Indexer. Bei knappen Anbieterlimits
+`-Workers 1` verwenden. Der direkte Artisan-Aufruf verwendet standardmäßig eine
+Verbindung und unterstützt `--workers=1` bis `--workers=4` sowie `--daily-mib=2048`.
+
+Das Tagesbudget gilt für BODY-Abrufe dieses Index seit dem Update pro UTC-Tag.
+Die gemeldeten Größen werden vor jedem Parallelabruf reserviert, auch bei Fehlern.
+Größere Antworten werden nachgebucht. Ein laufender Abruf kann das Budget überschreiten.
+XOVER, Protokollaufwand und sonstige Dienste sind nicht enthalten.
+
+Innerhalb jedes 512er-Fensters erhalten zitierte, exakt bekannte Dateinamen mit
+wartendem Bezug Vorrang (`name_targets`), dann wartende Artikel (`pending_targets`)
+und deren Umgebung bis acht Nummern Abstand (`near_targets`). Der zusätzliche
+Namenshash liegt nur für neu erfasste Dateien vor. Angebrochene Fenster werden
+erneut geprüft, bekannte Artikel übersprungen. Die Reihenfolge ersetzt keine Prüfung.
+
+`pending_binaries` zählt lokal wartende mehrteilige Dateien. `pending_identities`
+zählt konfliktfreie yEnc-Dateikennungen mit Bezug dazu. `pending_with_candidates`
+zählt darunter Kennungen mit zusätzlichen zählerlosen Teilen, `pending_gaps` die
+im Index noch offenen Positionen dieser konfliktfreien Kennungen insgesamt.
+
 Die SQLite-Datei liegt unter `storage/app/private/yenc-index/u4e-v1.sqlite` im persistenten Storage-Volume. Ein Dateischloss verhindert parallele Läufe. Der Index enthält Artikelnummern, Hashwerte von Message-ID und Dateikennung, Positionen, Größen und Prüfsummen. Er speichert keine Artikelinhalte. Frühere Diagnosen haben ihre Metadaten nicht gespeichert. Der erste Indexlauf muss die betreffenden Artikel daher erneut lesen.
 
 Der erste Durchgang beginnt bis zu 128 Nummern oberhalb des jüngsten wartenden Segments und arbeitet abwärts. Weitere Aufrufe setzen an der gespeicherten Position fort, nach Erreichen der Untergrenze am aktuellen oberen Gruppenende. Ein Lauf untersucht höchstens 512 Fenster à 512 Nummern. Die Obergrenzen gelten für neue BODY-Versuche und das geschätzte Übertragungsvolumen anhand der gemeldeten Artikelgröße. Pro Artikel werden bis zu 4 MiB gemeldete Größe zugelassen. Tatsächlicher Datenverkehr kann wegen Protokollaufwand und Größenabweichungen höher liegen. Ein leerer oder unvollständiger Überblick ist kein Nachweis fehlender Artikel.

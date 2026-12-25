@@ -6,6 +6,7 @@ namespace App\Console\Commands;
 
 use App\Enums\CollectionFileCheckStatus;
 use App\Services\NNTP\NNTPService;
+use App\Services\Yenc\ArticlePool;
 use App\Services\Yenc\GroupMetadataIndex;
 use App\Services\Yenc\SkippedSegmentProbe;
 use App\Services\YencService;
@@ -15,7 +16,7 @@ use PDO;
 
 final class YencGroupIndexCommand extends Command
 {
-    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report}';
+    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--workers=1} {--daily-mib=2048} {--worker}';
 
     protected $description = 'Build a resumable metadata-only u4e index and compare against pending files';
 
@@ -23,6 +24,13 @@ final class YencGroupIndexCommand extends Command
     {
         $limit = filter_var($this->option('limit'), FILTER_VALIDATE_INT);
         $mib = filter_var($this->option('mib'), FILTER_VALIDATE_INT);
+        $width = filter_var($this->option('workers'), FILTER_VALIDATE_INT);
+        $daily = filter_var($this->option('daily-mib'), FILTER_VALIDATE_INT);
+        if ($width < 1 || $width > 4 || $daily < 4 || $daily > 65536) {
+            $this->error('Workers 1..4, daily MiB 4..65536.');
+
+            return self::FAILURE;
+        }
         if (! config('nntmux.german_video_only') || $limit < 1 || $limit > 50000 || $mib < 4 || $mib > 65536) {
             $this->error('Requires strict DE, 1..50000 articles and 4..65536 MiB.');
 
@@ -33,6 +41,9 @@ final class YencGroupIndexCommand extends Command
             $this->error('u4e not active or no indexed range.');
 
             return self::FAILURE;
+        }
+        if ($this->option('worker')) {
+            return $this->worker($group, $decoder);
         }
         $dir = storage_path('app/private/yenc-index');
         if (! is_dir($dir) && ! mkdir($dir, 0700, true) && ! is_dir($dir)) {
@@ -48,7 +59,16 @@ final class YencGroupIndexCommand extends Command
         try {
             $index = new GroupMetadataIndex(new PDO('sqlite:'.$path), $decoder);
             $this->line("u4e Filter=strikt Bereich=$group->first_record..$group->last_record");
-            $ok = $this->option('report') || $this->scan($group, $index, $limit, $mib * 1048576);
+            $remaining = $daily * 1048576 - $index->usedToday();
+            $ok = true;
+            if (! $this->option('report') && $remaining > 0) {
+                $index->pending($this->pendingQuery($group)->select(['p.messageid', 'p.binaries_id', 'p.partnumber', 'b.totalparts'])->cursor());
+                $ok = $this->scan($group, $index, $limit, min($remaining, $mib * 1048576), $width);
+            }
+            if ($remaining <= 0) {
+                $this->line('Stop: Tagesbudget');
+            }
+            $this->line('UTC '.json_encode(['charged_bytes' => $index->usedToday(), 'daily_mib' => $daily]));
             $index->pending($this->pendingQuery($group)->select(['p.messageid', 'p.binaries_id', 'p.partnumber', 'b.totalparts'])->cursor());
             $this->line('Index '.json_encode($index->report()));
             $this->line('Nur Metadaten. Keine Releases, NZBs oder Zuordnungen geaendert.');
@@ -68,9 +88,9 @@ final class YencGroupIndexCommand extends Command
             ->where('b.totalparts', '>', 1)->whereColumn('b.currentparts', '<', 'b.totalparts');
     }
 
-    private function scan(object $group, GroupMetadataIndex $index, int $limit, int $budget): bool
+    private function client(): NNTPService
     {
-        $client = new class extends NNTPService
+        return new class extends NNTPService
         {
             public function rawArticle(string $id): ?string
             {
@@ -79,13 +99,55 @@ final class YencGroupIndexCommand extends Command
                 return is_string($body) ? $body : null;
             }
         };
+    }
+
+    private function retrieve(NNTPService $client, GroupMetadataIndex $index, string $id): array
+    {
+        $body = $client->rawArticle($id);
+
+        return ['mid' => hash('sha256', $id), 'bytes' => $body === null ? 0 : strlen($body),
+            'entry' => $body === null ? null : $index->metadata($body)];
+    }
+
+    private function worker(object $group, YencService $decoder): int
+    {
+        $client = $this->client();
+        if ($client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) !== true) {
+            return self::FAILURE;
+        }
+        try {
+            if (! is_array($client->selectGroup($group->name))) {
+                return self::FAILURE;
+            }
+            $index = new GroupMetadataIndex(new PDO('sqlite::memory:'), $decoder);
+            while (($line = fgets(STDIN, 2048)) !== false) {
+                $id = base64_decode(trim($line), true);
+                if (! $id || ! preg_match('/\A[^<>\s\x00-\x1f]+@[^<>\s\x00-\x1f]+\z/', $id)) {
+                    return self::FAILURE;
+                }
+                fwrite(STDOUT, json_encode($this->retrieve($client, $index, $id), JSON_THROW_ON_ERROR)."\n");
+                fflush(STDOUT);
+            }
+
+            return self::SUCCESS;
+        } finally {
+            $client->doQuit();
+        }
+    }
+
+    private function scan(object $group, GroupMetadataIndex $index, int $limit, int $budget, int $width): bool
+    {
+        $client = $this->client();
         if ($client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) !== true) {
             $this->error('NNTP connection failed.');
 
             return false;
         }
         $stats = ['attempts' => 0, 'cached' => 0, 'valid' => 0, 'unusable' => 0, 'unavailable' => 0, 'skipped' => 0];
-        $bytes = $errors = 0;
+        $pool = new ArticlePool($width, [PHP_BINARY, base_path('artisan'), 'nntmux:yenc-index', '--worker', '--no-interaction', '--no-ansi']);
+        $stats += ['near_targets' => 0, 'name_targets' => 0, 'pending_targets' => 0, 'workers' => $width];
+        $bytes = $errors = $charged = 0;
+        $progress = 25;
         try {
             $info = $client->selectGroup($group->name);
             if (! is_array($info) || ! isset($info['first'], $info['last'])) {
@@ -124,40 +186,88 @@ final class YencGroupIndexCommand extends Command
                 krsort($map, SORT_NUMERIC);
                 $local = DB::table('parts')->whereBetween('number', [$low, $high])->pluck('messageid')
                     ->mapWithKeys(static fn ($id) => [trim($id, '<> ') => true])->all();
+                $queue = [];
+                $near = [];
                 foreach ($map as $n => $row) {
                     $id = trim((string) ($row['Message-ID'] ?? ''), '<> ');
                     $size = (int) ($row['Bytes'] ?? $row[':bytes'] ?? 0);
-                    if (! preg_match('/\A[^<>\s\x00-\x1f]+@[^<>\s\x00-\x1f]+\z/', $id) || $size < 1 || $size > 4194304) {
+                    if (strlen($id) > 1024 || ! preg_match('/\A[^<>\s\x00-\x1f]+@[^<>\s\x00-\x1f]+\z/', $id) || $size < 1 || $size > 4194304) {
                         $stats['skipped']++;
                         continue;
+                    }
+                    $subject = $row['Subject'] ?? '';
+                    $priority = $index->priority($id, $subject);
+                    if ($priority === 2) {
+                        for ($j = $n - 8; $j <= $n + 8; $j++) {
+                            $near[$j] = true;
+                        }
                     }
                     if ($index->known($id)) {
                         $stats['cached']++;
                         continue;
                     }
-                    if ($stats['attempts'] >= $limit || $bytes + $size > $budget) {
-                        $index->checkpoint($n);
+                    $queue[$id] = ['id' => $id, 'n' => $n, 'size' => $size, 'priority' => $priority,
+                        'counterless' => ! isset($local[$id]) && SkippedSegmentProbe::noCounter($subject)];
+                }
+                foreach ($queue as $key => $candidate) {
+                    if ($candidate['priority'] === 0 && isset($near[$candidate['n']])) {
+                        $queue[$key]['priority'] = 1;
+                    }
+                }
+                // Stable sort within one window. Replay the entire window after a partial batch.
+                usort($queue, static fn ($a, $b) => $b['priority'] <=> $a['priority']);
+                $pos = 0;
+                while ($pos < count($queue)) {
+                    $batch = [];
+                    $reserve = 0;
+                    while (isset($queue[$pos]) && count($batch) < $width && $stats['attempts'] + count($batch) < $limit) {
+                        $item = $queue[$pos];
+                        if ($charged + $reserve + $item['size'] > $budget) {
+                            break;
+                        }
+                        $reserve += $item['size'];
+                        $batch[] = $item;
+                        $pos++;
+                    }
+                    if (! $batch) {
+                        $index->checkpoint($high);
+                        $this->line($stats['attempts'] >= $limit ? 'Stop: Artikelgrenze' : 'Stop: Datenbudget');
 
                         return true;
                     }
-                    $stats['attempts']++;
-                    $raw = $client->rawArticle($id);
-                    if ($raw === null) {
-                        $stats['unavailable']++;
-                        if (++$errors >= 5) {
-                            $this->error('Five consecutive failed requests. Retry from last checkpoint.');
-
-                            return false;
+                    $index->charge($reserve);
+                    $charged += $reserve;
+                    $stats['attempts'] += count($batch);
+                    $results = $pool->fetch(array_column($batch, 'id'), fn ($id) => $this->retrieve($client, $index, $id));
+                    $failed = false;
+                    foreach ($batch as $i => $item) {
+                        $result = $results[$i];
+                        $bytes += $result['bytes'];
+                        $extra = $result['bytes'] - $item['size'];
+                        if ($extra > 0) {
+                            $index->charge($extra);
+                            $charged += $extra;
                         }
-                        continue;
+                        $stats['near_targets'] += (int) ($item['priority'] === 1);
+                        $stats['name_targets'] += (int) ($item['priority'] === 3);
+                        $stats['pending_targets'] += (int) ($item['priority'] === 2);
+                        if (! $result['bytes']) {
+                            $stats['unavailable']++;
+                            $failed = ++$errors >= 5 || $failed;
+                            continue;
+                        }
+                        $errors = 0;
+                        $stats[$index->storeMetadata($item['id'], $item['n'], $item['counterless'], $result['entry'])]++;
                     }
-                    $errors = 0;
-                    $bytes += strlen($raw);
-                    $counterless = ! isset($local[$id]) && SkippedSegmentProbe::noCounter($row['Subject'] ?? '');
-                    $stats[$index->record($id, $n, $counterless, $raw)]++;
-                    unset($raw);
-                    if ($stats['attempts'] % 100 === 0) {
-                        $this->line('BODY '.$stats['attempts'].' / '.$limit);
+                    if ($failed) {
+                        $this->error('Repeated failed requests. Retry from last checkpoint.');
+
+                        return false;
+                    }
+                    if ($stats['attempts'] >= $progress) {
+                        $this->line(sprintf('BODY %d/%d | %.1f/%.1f MiB | valid=%d | window=%d',
+                            $stats['attempts'], $limit, $charged / 1048576, $budget / 1048576, $stats['valid'], $high));
+                        $progress += 25;
                     }
                 }
                 $high = $low - 1;
@@ -169,6 +279,7 @@ final class YencGroupIndexCommand extends Command
 
             return true;
         } finally {
+            $pool->close();
             $this->line('Lauf '.json_encode($stats + ['MiB' => round($bytes / 1048576), 'next' => $index->cursor((int) $group->last_record)]));
             $client->doQuit();
         }
