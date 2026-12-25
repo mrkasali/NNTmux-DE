@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services\Yenc;
 
+use App\Enums\CollectionFileCheckStatus;
+use App\Models\Category;
+use App\Services\Binaries\CollectionCompletion;
 use App\Services\Search\Support\ReleaseIndexProjection;
 use App\Support\GermanVideo;
 use App\Support\VideoFilterStats;
@@ -11,6 +14,55 @@ use Illuminate\Support\Facades\DB;
 
 final class GroupYield
 {
+    /** Read-only. Include file-only matches, without logging headers or poster identities. */
+    public static function seriesReport(): iterable
+    {
+        foreach (['Family Guy' => 'family[ ._-]*guy', 'One Piece' => 'one[ ._-]*piece'] as $name => $pattern) {
+            $pattern = '(^|[^a-z0-9])'.$pattern.'([^a-z0-9]|$)';
+            $categories = DB::table('releases')->whereRaw('(LOWER(searchname) REGEXP ? OR LOWER(name) REGEXP ?)', [$pattern, $pattern])
+                ->selectRaw('categories_id, count(*) as n')->groupBy('categories_id')->pluck('n', 'categories_id')->all();
+            $ids = DB::table('collections')->whereNull('releases_id')->whereRaw('LOWER(subject) REGEXP ?', [$pattern])->select('id')
+                ->union(DB::table('binaries as b')->join('collections as c', 'c.id', '=', 'b.collections_id')
+                    ->whereNull('c.releases_id')->whereRaw('LOWER(b.name) REGEXP ?', [$pattern])->select('c.id'))
+                ->orderByDesc('id')->limit(51)->get()->pluck('id');
+            yield ['series' => $name, 'categories' => $categories, 'pending_sample' => min(50, $ids->count()), 'more' => $ids->count() > 50];
+            $rows = DB::table('collections as c')->join('usenet_groups as g', 'g.id', '=', 'c.groups_id')
+                ->whereIn('c.id', $ids->take(50))->whereNull('c.releases_id')
+                ->get(['c.id', 'c.subject', 'c.totalfiles', 'c.filecheck', 'g.name as group_name']);
+            foreach ($rows as $row) {
+                $files = DB::table('binaries')->where('collections_id', $row->id)
+                    ->select(['name', 'totalparts', 'currentparts', 'filenumber', 'partsize'])->cursor();
+                yield ['series' => $name, 'id' => $row->id, 'group' => $row->group_name,
+                    'stage' => CollectionFileCheckStatus::tryFrom((int) $row->filecheck)?->name ?? $row->filecheck]
+                    + self::seriesEvidence((string) $row->subject, (int) $row->totalfiles, $files);
+            }
+        }
+    }
+
+    /** Classification hints only. These must never promote a collection to a release. */
+    public static function seriesEvidence(string $subject, int $declared, iterable $files): array
+    {
+        $coverage = new CollectionCompletion;
+        $count = $bytes = 0;
+        $hints = [];
+        foreach ($files as $file) {
+            $title = (string) $file->name;
+            $coverage->add($title, (int) $file->filenumber, (int) $file->totalparts, (int) $file->currentparts);
+            $count++;
+            if (! GermanVideo::auxiliary($title)) {
+                $bytes += (int) $file->partsize;
+                $category = GermanVideo::seriesCategory(Category::TV_OTHER, $title, '');
+                $reason = GermanVideo::titleDecision($category, $title, '');
+                $hints[$reason] = ($hints[$reason] ?? 0) + 1;
+            }
+        }
+        $category = GermanVideo::seriesCategory(Category::TV_OTHER, $subject, '');
+
+        return ['files' => $count, 'declared' => $declared, 'received' => $coverage->received, 'expected' => $coverage->expected,
+            'hold' => $coverage->holdReason($declared, 100, $subject), 'payload_bytes' => $bytes,
+            'subject_hint' => GermanVideo::titleDecision($category, $subject, ''), 'file_hints' => $hints];
+    }
+
     /** Stable order within tiers, with no change to the allocation per group. */
     public static function prioritize(array $groups): array
     {

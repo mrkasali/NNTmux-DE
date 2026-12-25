@@ -299,7 +299,7 @@ class ReleaseCreationService
                             [(int) $collection->id], 'German video filter', $echoCLI
                         );
                         $filtered++;
-                        $metrics->count('Aufnahme', (int) $collection->groups_id, $reason);
+                        $metrics->admission((int) $collection->groups_id, $reason, $searchName, (string) $collection->subject);
                     }
 
                     continue;
@@ -323,7 +323,7 @@ class ReleaseCreationService
                     }
 
                     $returnCount++;
-                    $metrics?->count('Aufnahme', (int) $collection->groups_id, 'accepted');
+                    $metrics?->admission((int) $collection->groups_id, 'accepted', $searchName, (string) $collection->subject);
                     if ($echoCLI) {
                         echo "Added $returnCount releases.\r";
                     }
@@ -349,7 +349,7 @@ class ReleaseCreationService
                 );
 
                 $duplicate++;
-                $metrics?->count('Aufnahme', (int) $collection->groups_id, 'duplicate');
+                $metrics?->admission((int) $collection->groups_id, 'duplicate', $searchName, (string) $collection->subject);
             }
         }
 

@@ -40,6 +40,15 @@ final class VideoFilterStats
     /** @var array<string,int> */
     private array $counts = [];
 
+    public function admission(int $group, string $reason, string $title, string $subject): void
+    {
+        $this->count('Aufnahme', $group, $reason);
+        $series = GermanVideo::trackedSeries($title) ?? GermanVideo::trackedSeries($subject);
+        if ($series !== null) {
+            $this->count('Serie '.$series, $group, $reason);
+        }
+    }
+
     public function count(string $stage, int $group, string $reason, int $amount = 1): void
     {
         if ($amount > 0) {

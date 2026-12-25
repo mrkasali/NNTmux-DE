@@ -10,6 +10,43 @@ use PHPUnit\Framework\TestCase;
 
 final class GroupSurveyTest extends TestCase
 {
+    public function test_header_evidence_does_not_override_segment_gaps(): void
+    {
+        $files = [
+            (object) ['name' => 'OnePiece.1111v2.German.1080p.mkv', 'filenumber' => 1, 'currentparts' => 4, 'totalparts' => 5, 'partsize' => 120000000],
+            (object) ['name' => 'info.par2', 'filenumber' => 2, 'currentparts' => 1, 'totalparts' => 1, 'partsize' => 6000],
+        ];
+        $row = GroupYield::seriesEvidence('One.Piece.1111.720p', 2, $files);
+        self::assertSame('missing_parts', $row['hold']);
+        self::assertSame(5, $row['received']);
+        self::assertSame(6, $row['expected']);
+        self::assertSame(120000000, $row['payload_bytes']);
+        self::assertSame('language', $row['subject_hint']);
+        self::assertSame(['accepted' => 1], $row['file_hints']);
+        $files[0]->currentparts = 5;
+        self::assertNull(GroupYield::seriesEvidence('One.Piece', 2, $files)['hold']);
+        self::assertSame('missing_files', GroupYield::seriesEvidence('One.Piece', 3, $files)['hold']);
+    }
+
+    public function test_target_hints_separate_blocked_and_untranslated_headers(): void
+    {
+        $client = new class {
+            public function selectGroup($name) { return ['first' => 1, 'last' => 4]; }
+            public function getXOVER($range)
+            {
+                return array_map(fn ($s) => ['Subject' => $s], [
+                    'FamilyGuy.S20E01E02.German.1080p', 'FamilyGuy.S20E03.English.1080p',
+                    'OnePiece.1101.German.720p.OST', 'OnePiece.1102.German.720p',
+                ]);
+            }
+        };
+        $result = GroupSurvey::sample($client, 'alt.binaries.tv.german');
+        foreach (['family_guy_hints', 'family_guy_language', 'one_piece_blocked', 'one_piece_hints'] as $field) {
+            self::assertSame(1, $result[$field]);
+        }
+        self::assertSame(2, $result['episode_hints']);
+    }
+
     public function test_tiers_preserve_peers_and_all_groups(): void
     {
         $groups = ['alt.binaries.u4e', 'b', 'a', 'alt.binaries.barbarella'];

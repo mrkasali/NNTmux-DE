@@ -10,6 +10,16 @@ use PHPUnit\Framework\TestCase;
 
 final class GermanVideoTest extends TestCase
 {
+    public function test_series_metrics_only_use_fixed_keys_and_preserve_totals(): void
+    {
+        $stats = new \App\Support\VideoFilterStats;
+        $stats->admission(10, 'language', 'opaque', 'FamilyGuy.S20E01');
+        $stats->admission(10, 'language', 'One_Piece.1100', 'One.Piece.1100');
+        $stats->admission(10, 'language', 'Someone.Piecewise', 'private subject');
+        self::assertSame(['Aufnahme|10|language' => 3, 'Serie family_guy|10|language' => 1,
+            'Serie one_piece|10|language' => 1], (new \ReflectionProperty($stats, 'counts'))->getValue($stats));
+    }
+
     public function test_explicit_series_classification_keeps_final_filter(): void
     {
         foreach ([
@@ -18,6 +28,11 @@ final class GermanVideoTest extends TestCase
             'One.Piece.1100.German.1080p' => Category::TV_ANIME,
             'One_Piece_Folge_0123_Deutsch_720p' => Category::TV_ANIME,
             'One.Piece.S01E01.German.2160p' => Category::TV_UHD,
+            'FamilyGuy (1999) S23E01E02 German WEB-DL 1080p' => Category::TV_HD,
+            'Family.Guy.[S21E08E09].DEU.720p' => Category::TV_HD,
+            'OnePiece - [1101v2] German Dub 1080p' => Category::TV_ANIME,
+            'One Piece (1999) S01E1102 German 1080p' => Category::TV_ANIME,
+            'One.Piece.2023.S01E02.German.1080p' => Category::TV_HD,
         ] as $title => $expected) {
             $category = GermanVideo::seriesCategory(Category::OTHER_MISC, $title, '');
             self::assertSame($expected, $category);
@@ -27,6 +42,9 @@ final class GermanVideoTest extends TestCase
             self::assertFalse(GermanVideo::allows($category, $title, '', 90000000, 2));
         }
         foreach (['One.Piece.2023.German.1080p', 'One.Piece.1080p.German', 'One.Piece.1100.German.Subs.1080p',
+            'OnePiece [02/12] German 1080p', 'OnePiece (2023) German 720p', 'OnePiece 700 MB German HDTV',
+            'FamilyGuy.S01E01E02.German.Subs.720p', 'OnePiece.Movie.1100.German.720p', 'OnePiece.1100v2.GerSub.720p',
+            'OnePiece.1100v2.German.1080p.MP3', 'FamilyGuy.S01E01E02.1080p.MULTi',
             'One.Piece.1100.German.OST.1080p', 'Family.Guy.S01E01.English.720p', 'Family.Guy.S01E01.German.720p.XXX'] as $name) {
             self::assertSame(Category::OTHER_MISC, GermanVideo::seriesCategory(Category::OTHER_MISC, $name, ''));
         }

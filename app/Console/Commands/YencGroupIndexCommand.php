@@ -105,6 +105,11 @@ final class YencGroupIndexCommand extends Command
                 $client->doQuit();
             }
         }
+        if ($this->option('report') && $review === '' && ! $this->option('worker')) {
+            foreach (GroupYield::seriesReport() as $row) {
+                $this->line('Serie '.json_encode($row, JSON_INVALID_UTF8_SUBSTITUTE));
+            }
+        }
         $group = DB::table('usenet_groups')->where('name', 'alt.binaries.u4e')->where('active', 1)->first();
         if (! $group || $group->first_record < 1 || $group->last_record < $group->first_record) {
             $this->error('u4e not active or no indexed range.');

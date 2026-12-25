@@ -42,6 +42,13 @@ final class GermanVideo
         return preg_match('~\.(?:nfo|sfv|par2?|srr|nzb(?:\.gz)?|md5|sha256|txt|jpe?g|png|srt|sub|idx|ass)(?=["\s\]\)]|$)|(?<![a-z0-9])(?:samples?|trailers?)(?![a-z0-9])~i', $subject) === 1;
     }
 
+    /** Fixed diagnostic keys, never use arbitrary title text as a metric. */
+    public static function trackedSeries(string $title): ?string
+    {
+        return preg_match('~(?<![a-z0-9])(family[ ._-]*guy|one[ ._-]*piece)(?![a-z0-9])~i', $title, $m)
+            ? (strtolower($m[1][0]) === 'f' ? 'family_guy' : 'one_piece') : null;
+    }
+
     // Classification only. The caller must still check payload, language, group and password.
     public static function seriesCategory(int $category, string $title, string $source): int
     {
@@ -52,13 +59,15 @@ final class GermanVideo
             return $category;
         }
         foreach ([$title, $source] as $name) {
-            if (! preg_match('~(?<![a-z0-9])(family[ ._-]+guy|one[ ._-]+piece)[ ._-]+(.+)~i', $name, $match)) {
+            if (! preg_match('~(?<![a-z0-9])(family[ ._-]*guy|one[ ._-]*piece)(?=[ ._()\[\]-])(.+)~i', $name, $match)) {
                 continue;
             }
             $onePiece = str_starts_with(strtolower($match[1]), 'one');
-            $episode = $match[2];
-            $absolute = $onePiece && preg_match('~^(?:(?:e|ep|episode|folge)[ ._-]*)?(?!19\d\d|20\d\d)(?!0{2,4}(?!\d))\d{2,4}(?![a-z0-9]|[ ._-]*(?:/|bit\b|[pi]\b|fps\b|of\b))~i', $episode);
-            if (! $absolute && ! preg_match('~^(?:s\d{1,3}(?:[ ._-]?e\d{1,4})?|\d{1,2}x\d{1,3}|(?:staffel|season|episode|folge)[ ._-]*\d{1,4})(?![a-z0-9])~i', $episode)) {
+            $episode = ltrim($match[2], " ._-[(");
+            // A year disambiguates a series only when followed by an explicit season.
+            $episode = preg_replace('~^(?:19|20)\d{2}[ ._()\[\]-]+(?=(?:s|staffel|season)[ ._-]*\d)~i', '', $episode);
+            $absolute = $onePiece && preg_match('~^(?:(?:e|ep|episode|folge)[ ._-]*)?(?!19\d\d|20\d\d)(?!0{2,4}(?!\d))\d{2,4}(?:v[1-9]\d?)?(?![a-z0-9]|[ ._-]*(?:/|bit\b|[pi]\b|fps\b|of\b|mb\b|gb\b|kbps\b|x\d))~i', $episode);
+            if (! $absolute && ! preg_match('~^(?:s\d{1,3}(?:[ ._-]?e\d{1,4})*|\d{1,2}x\d{1,3}|(?:staffel|season|episode|folge)[ ._-]*\d{1,4})(?![a-z0-9])~i', $episode)) {
                 continue;
             }
             if (self::titleDecision(Category::TV_ANIME, $name, '') !== 'accepted') {
@@ -142,7 +151,7 @@ final class GermanVideo
                 continue;
             }
             if ($category < 3000 || in_array($category, [Category::TV_DOCU, Category::TV_ANIME], true)
-                || preg_match('~(?<![a-z0-9])(?:s\d{1,3}(?:[ ._-]?e\d{1,4})?|\d{1,2}x\d{1,3}|(?:staffel|season|episode|folge)[ ._-]*\d+|complete)(?![a-z])~i', $name)) {
+                || preg_match('~(?<![a-z0-9])(?:s\d{1,3}(?:[ ._-]?e\d{1,4})*|\d{1,2}x\d{1,3}|(?:staffel|season|episode|folge)[ ._-]*\d+|complete)(?![a-z0-9])~i', $name)) {
                 return 'accepted';
             }
             $reason = 'episode';

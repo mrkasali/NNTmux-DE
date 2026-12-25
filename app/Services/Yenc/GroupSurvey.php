@@ -94,14 +94,15 @@ final class GroupSurvey
                     continue;
                 }
                 $seen[$key] = true;
+                $target = GermanVideo::trackedSeries($title);
                 $category = GermanVideo::seriesCategory(Category::TV_HD, $title, '');
                 $reason = GermanVideo::titleDecision($category, $title, '');
+                if ($target !== null) {
+                    $field = $target.'_'.($reason === 'accepted' ? 'hints' : $reason);
+                    $counts[$field] = ($counts[$field] ?? 0) + 1;
+                }
                 if ($reason === 'accepted') {
                     $counts['episode_hints']++;
-                    if (preg_match('/(?<![a-z0-9])(family[ ._-]+guy|one[ ._-]+piece)(?![a-z0-9])/i', $title, $series)) {
-                        $field = strtolower($series[1][0]) === 'f' ? 'family_guy_hints' : 'one_piece_hints';
-                        $counts[$field] = ($counts[$field] ?? 0) + 1;
-                    }
                 } elseif ($reason === 'episode' && preg_match('/\b(?:19|20)\d{2}\b/', $title)) {
                     $counts['film_hints']++;
                 } else {
