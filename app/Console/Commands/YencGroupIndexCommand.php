@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Enums\CollectionFileCheckStatus;
+use App\Services\Binaries\HeaderParser;
+use App\Services\Yenc\PendingHeaderAudit;
 use App\Services\NNTP\NNTPService;
 use App\Services\Yenc\ArticlePool;
 use App\Services\Yenc\GroupMetadataIndex;
@@ -16,7 +18,7 @@ use PDO;
 
 final class YencGroupIndexCommand extends Command
 {
-    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--workers=1} {--daily-mib=2048} {--worker}';
+    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=2048} {--worker}';
 
     protected $description = 'Build a resumable metadata-only u4e index and compare against pending files';
 
@@ -61,15 +63,16 @@ final class YencGroupIndexCommand extends Command
             $this->line("u4e Filter=strikt Bereich=$group->first_record..$group->last_record");
             $remaining = $daily * 1048576 - $index->usedToday();
             $ok = true;
-            if (! $this->option('report') && $remaining > 0) {
-                $index->pending($this->pendingQuery($group)->select(['p.messageid', 'p.binaries_id', 'p.partnumber', 'b.totalparts'])->cursor());
-                $ok = $this->scan($group, $index, $limit, min($remaining, $mib * 1048576), $width);
+            if (! $this->option('report') && ($remaining > 0 || $this->option('audit'))) {
+                $index->pending($this->pendingQuery($group)->select(['p.messageid', 'p.binaries_id', 'p.partnumber', 'b.totalparts', 'p.number', 'b.currentparts'])->cursor());
+                $ok = $this->scan($group, $index, $limit, max(0, min($remaining, $mib * 1048576)), $width);
             }
             if ($remaining <= 0) {
                 $this->line('Stop: Tagesbudget');
             }
             $this->line('UTC '.json_encode(['charged_bytes' => $index->usedToday(), 'daily_mib' => $daily]));
-            $index->pending($this->pendingQuery($group)->select(['p.messageid', 'p.binaries_id', 'p.partnumber', 'b.totalparts'])->cursor());
+            $index->pending($this->pendingQuery($group)->select(['p.messageid', 'p.binaries_id', 'p.partnumber', 'b.totalparts', 'p.number', 'b.currentparts'])->cursor());
+            $this->line('Bestand '.json_encode($index->distribution()));
             $this->line('Index '.json_encode($index->report()));
             $this->line('Nur Metadaten. Keine Releases, NZBs oder Zuordnungen geaendert.');
 
@@ -148,6 +151,7 @@ final class YencGroupIndexCommand extends Command
         $stats += ['near_targets' => 0, 'name_targets' => 0, 'pending_targets' => 0, 'workers' => $width];
         $bytes = $errors = $charged = 0;
         $progress = 25;
+        $audit = $this->option('audit') ? new PendingHeaderAudit(new HeaderParser) : null;
         try {
             $info = $client->selectGroup($group->name);
             if (! is_array($info) || ! isset($info['first'], $info['last'])) {
@@ -167,25 +171,67 @@ final class YencGroupIndexCommand extends Command
             if ($high < $first) {
                 $high = $last;
             }
-            // Limit overview work too, including a pass over an already cached range.
-            for ($window = 0; $high >= $first && $window < 512; $window++) {
-                $low = max($first, $high - 511);
-                $map = [];
-                $rows = $client->getXOVER("$low-$high");
-                if (! is_array($rows)) {
-                    $this->error("XOVER failed $low-$high. Retry from last checkpoint.");
+            if ($audit) {
+                $targets = [];
+                $local = [];
+                $ranking = [];
+                $weight = 32;
+                foreach ($index->anchors($first, $last) as $anchorRow) {
+                    $center = (int) $anchorRow['num'];
+                    $owner = (int) $anchorRow['binary_id'];
+                    $low = max($first, $center - 32);
+                    $top = min($last, $center + 32);
+                    $rows = $client->getXOVER("$low-$top");
+                    if (! is_array($rows)) {
+                        $this->error('XOVER failed during targeted audit.');
 
-                    return false;
-                }
-                foreach ($rows as $row) {
-                    $n = (int) ($row['Number'] ?? 0);
-                    if ($n >= $low && $n <= $high) {
-                        $map[$n] = $row;
+                        return false;
+                    }
+                    $windowRows = [];
+                    foreach ($rows as $row) {
+                        $number = (int) ($row['Number'] ?? 0);
+                        if ($number >= $low && $number <= $top) {
+                            $windowRows[$number] = $row;
+                        }
+                    }
+                    $local += DB::table('parts')->whereBetween('number', [$low, $top])->pluck('messageid')
+                        ->mapWithKeys(static fn ($id) => [trim($id, '<> ') => true])->all();
+                    $scores = $audit->inspect($center, $windowRows, $index->slots($owner), $local, $group->name, $top - $low + 1);
+                    $weight--;
+                    foreach ($scores as $number => $score) {
+                        $targets[$number] = $windowRows[$number];
+                        $ranking[$number] = max($weight * 30000 + $score, $ranking[$number] ?? 0);
                     }
                 }
-                krsort($map, SORT_NUMERIC);
-                $local = DB::table('parts')->whereBetween('number', [$low, $high])->pluck('messageid')
-                    ->mapWithKeys(static fn ($id) => [trim($id, '<> ') => true])->all();
+                if (isset($owner)) {
+                    $index->advanceAudit($owner);
+                }
+                arsort($ranking, SORT_NUMERIC);
+                $targets = array_replace($ranking, $targets);
+            }
+            // Limit overview work too, including a pass over an already cached range.
+            for ($window = 0; $high >= $first && $window < 512; $window++) {
+                if ($audit) {
+                    $map = $targets;
+                } else {
+                    $low = max($first, $high - 511);
+                    $map = [];
+                    $rows = $client->getXOVER("$low-$high");
+                    if (! is_array($rows)) {
+                        $this->error("XOVER failed $low-$high. Retry from last checkpoint.");
+
+                        return false;
+                    }
+                    foreach ($rows as $row) {
+                        $n = (int) ($row['Number'] ?? 0);
+                        if ($n >= $low && $n <= $high) {
+                            $map[$n] = $row;
+                        }
+                    }
+                    krsort($map, SORT_NUMERIC);
+                    $local = DB::table('parts')->whereBetween('number', [$low, $high])->pluck('messageid')
+                        ->mapWithKeys(static fn ($id) => [trim($id, '<> ') => true])->all();
+                }
                 $queue = [];
                 $near = [];
                 foreach ($map as $n => $row) {
@@ -214,8 +260,12 @@ final class YencGroupIndexCommand extends Command
                         $queue[$key]['priority'] = 1;
                     }
                 }
-                // Stable sort within one window. Replay the entire window after a partial batch.
-                usort($queue, static fn ($a, $b) => $b['priority'] <=> $a['priority']);
+                // The audit already orders each anchor with its closest candidates.
+                if ($audit) {
+                    $queue = array_values($queue);
+                } else {
+                    usort($queue, static fn ($a, $b) => $b['priority'] <=> $a['priority']);
+                }
                 $pos = 0;
                 while ($pos < count($queue)) {
                     $batch = [];
@@ -230,7 +280,9 @@ final class YencGroupIndexCommand extends Command
                         $pos++;
                     }
                     if (! $batch) {
-                        $index->checkpoint($high);
+                        if (! $audit) {
+                            $index->checkpoint($high);
+                        }
                         $this->line($stats['attempts'] >= $limit ? 'Stop: Artikelgrenze' : 'Stop: Datenbudget');
 
                         return true;
@@ -270,6 +322,9 @@ final class YencGroupIndexCommand extends Command
                         $progress += 25;
                     }
                 }
+                if ($audit) {
+                    return true;
+                }
                 $high = $low - 1;
                 $index->checkpoint($high);
             }
@@ -280,6 +335,9 @@ final class YencGroupIndexCommand extends Command
             return true;
         } finally {
             $pool->close();
+            if ($audit) {
+                $this->line('Header '.json_encode($audit->report($index)));
+            }
             $this->line('Lauf '.json_encode($stats + ['MiB' => round($bytes / 1048576), 'next' => $index->cursor((int) $group->last_record)]));
             $client->doQuit();
         }

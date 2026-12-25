@@ -4,6 +4,39 @@
 
 ## Betrieb
 
+### Gezielte Prüfung
+
+`.\src\scripts\Yenc-U4E.ps1 -Audit` bzw. Artisan mit `--audit` untersucht pro Lauf
+bis zu 32 wartende Dateien nach rotierender Datenbank-ID. Der separate Prüfstand
+rückt nach der Headerabfrage weiter, auch wenn das BODY-Budget erschöpft ist.
+Pro Datei werden bis zu 32 Artikelnummern auf jeder Seite des ersten gespeicherten
+Artikels im Bereich abgefragt. Die Message-ID muss zur lokalen Datei passen.
+Der aktuelle HeaderParser prüft die Betreffzeile und Listenregeln erneut.
+Die Diagnose schreibt keine Listenstatistik und ändert die produktive Aufnahme nicht.
+
+Der Bericht Bestand zählt alle wartenden Dateien mit gespeicherten Teilen.
+single_slot zählt Dateien mit einer gespeicherten Position, one_missing Dateien
+mit genau einer offenen Position. count_mismatch vergleicht den internen Zähler
+mit der Zahl verschiedener Positionen. spread_over_10x zählt Dateien mit mehreren
+Positionen, deren Artikelnummern mehr als das Zehnfache der Sollanzahl auseinanderliegen.
+Die Kategorien können sich überschneiden.
+
+Header zählt Beobachtungen je Fenster. overview_gaps sind fehlende Nummern in
+der aktuellen Übersicht. anchor_changed zeigt eine abweichende Message-ID.
+subject_rejected und list_rejected trennen die beiden Ablehnungsgründe.
+accepted_absent zählt aktuell akzeptierte Header ohne lokalen Treffer im Fenster.
+matching_gap und matching_gap_blocked prüfen den gleichen normalisierten Betreff,
+die Sollanzahl und eine offene Position. within_10s ist in within_60s enthalten.
+Pro Anker werden höchstens vier Kandidaten nach Betreff, Absender, Zeit und
+Nummernabstand ausgewählt. Listenblockaden bleiben bestehen.
+
+comparable_pairs zählt Vergleiche mit gültigen yEnc-Metadaten beider Artikel.
+rejected_same_identity_gap bzw. accepted_same_identity_gap zeigen Übereinstimmungen
+von Dateiname, Größe und Segmentanzahl für eine offene Position. Sie sind Hinweise.
+Erst verified_pending_files bestätigt eine vollständige Datei einschließlich CRC.
+Die Wiederholung mit aktuellen Regeln rekonstruiert keine historischen Logs.
+Das UTC-Budget gilt unverändert für BODY. XOVER bleibt separat.
+
 Im Windows-Docker-Verzeichnis mit dem Fork unter `src` startet
 `.\src\scripts\Yenc-U4E.ps1 -Workers 2 -Passes 4 -MiB 512 -DailyMiB 2048`
 bis zu vier aufeinanderfolgende Läufe. Der nächste Aufruf setzt den Index fort.

@@ -5,17 +5,19 @@ param(
     [ValidateRange(1,4)][int]$Workers = 2,
     [ValidateRange(4,65536)][int]$DailyMiB = 2048,
     [ValidateRange(1,100)][int]$Passes = 4,
+    [switch]$Audit,
     [switch]$ReportOnly
 )
 $ErrorActionPreference = 'Stop'
 Push-Location -LiteralPath (Join-Path $PSScriptRoot '../..')
 try {
     $options = @('compose','--profile','indexing','run','--rm','--no-deps','-T','--entrypoint','php')
-    foreach ($path in @('app/Services/Yenc/ArticlePool.php','app/Services/Yenc/GroupMetadataIndex.php','app/Services/Yenc/SkippedSegmentProbe.php','app/Console/Commands/YencGroupIndexCommand.php')) {
+    foreach ($path in @('app/Services/Yenc/PendingHeaderAudit.php','app/Services/Yenc/ArticlePool.php','app/Services/Yenc/GroupMetadataIndex.php','app/Services/Yenc/SkippedSegmentProbe.php','app/Console/Commands/YencGroupIndexCommand.php')) {
         $file = (Resolve-Path -LiteralPath (Join-Path 'src' $path)).Path
         $options += @('--volume',($file + ':/app/' + $path + ':ro'))
     }
     $options += @('web','/app/artisan','nntmux:yenc-index',("--limit=" + $Limit),("--mib=" + $MiB),("--workers=" + $Workers),("--daily-mib=" + $DailyMiB),'--no-interaction')
+    if ($Audit) { $options += '--audit' }
     if ($ReportOnly) {
         $options += '--report'
         Write-Host 'Nur Indexbericht ohne NNTP-Abrufe.'

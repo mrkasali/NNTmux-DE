@@ -23,7 +23,7 @@ final class GroupMetadataIndex
         CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, used INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS names (identity TEXT PRIMARY KEY, digest TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS name_digest ON names(digest);
-        CREATE TEMP TABLE IF NOT EXISTS pending (mid TEXT, binary_id INTEGER, slot INTEGER, total INTEGER);
+        CREATE TEMP TABLE IF NOT EXISTS pending (mid TEXT, binary_id INTEGER, slot INTEGER, total INTEGER, num INTEGER, reported INTEGER);
         CREATE INDEX IF NOT EXISTS temp.pending_id ON pending(mid);
         CREATE INDEX IF NOT EXISTS temp.pending_owner ON pending(binary_id)');
     }
@@ -87,10 +87,60 @@ final class GroupMetadataIndex
     public function pending(iterable $parts): void
     {
         $this->db->exec('DELETE FROM pending');
-        $q = $this->db->prepare('INSERT INTO pending VALUES(?,?,?,?)');
+        $q = $this->db->prepare('INSERT INTO pending VALUES(?,?,?,?,?,?)');
         foreach ($parts as $row) {
-            $q->execute([hash('sha256', trim($row->messageid, '<> ')), $row->binaries_id, $row->partnumber, $row->totalparts]);
+            $q->execute([hash('sha256', trim($row->messageid, '<> ')), $row->binaries_id, $row->partnumber, $row->totalparts, $row->number ?? null, $row->currentparts ?? null]);
         }
+    }
+
+    public function matchingSlot(string $anchor, string $other, int $slot, int $total): ?int
+    {
+        $q = $this->db->prepare('SELECT CASE WHEN a.identity=b.identity AND b.total=a.total THEN b.slot ELSE 0 END
+            FROM segments a CROSS JOIN segments b
+            WHERE a.mid=? AND b.mid=? AND a.slot=? AND a.total=? AND b.identity IS NOT NULL AND a.identity IS NOT NULL');
+        $q->execute([hash('sha256', $anchor), hash('sha256', $other), $slot, $total]);
+
+        $value = $q->fetchColumn();
+
+        return $value === false ? null : (int) $value;
+    }
+
+    public function distribution(): array
+    {
+        return $this->db->query('SELECT COUNT(*) AS files, COUNT(CASE WHEN slots=1 THEN 1 END) AS single_slot,
+            COUNT(CASE WHEN slots+1=total THEN 1 END) AS one_missing,
+            COUNT(CASE WHEN slots<>reported THEN 1 END) AS count_mismatch,
+            COUNT(CASE WHEN slots<>records THEN 1 END) AS duplicate_slots,
+            COUNT(CASE WHEN first_slot<1 OR last_slot>total THEN 1 END) AS invalid_slots,
+            COUNT(CASE WHEN slots>1 AND span>total*10 THEN 1 END) AS spread_over_10x,
+            COUNT(CASE WHEN slots=total THEN 1 END) AS already_full
+            FROM (SELECT binary_id,total,reported,COUNT(*) records,COUNT(DISTINCT slot) slots,
+                MIN(slot) first_slot,MAX(slot) last_slot,MAX(num)-MIN(num) span FROM pending GROUP BY binary_id)')
+            ->fetch(PDO::FETCH_ASSOC);
+    }
+
+    /** Rotate through pending files independently of the sequential group cursor. */
+    public function anchors(int $first, int $last): array
+    {
+        $q = $this->db->prepare('SELECT binary_id,MIN(num) AS num FROM pending
+            WHERE num BETWEEN ? AND ? GROUP BY binary_id
+            ORDER BY binary_id <= COALESCE((SELECT next_num FROM progress WHERE id=2),0), binary_id LIMIT 32');
+        $q->execute([$first, $last]);
+
+        return $q->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    public function advanceAudit(int $owner): void
+    {
+        $this->db->prepare('INSERT OR REPLACE INTO progress VALUES(2,?)')->execute([$owner]);
+    }
+
+    public function slots(int $owner): array
+    {
+        $q = $this->db->prepare('SELECT mid,slot,total,num FROM pending WHERE binary_id=?');
+        $q->execute([$owner]);
+
+        return $q->fetchAll(PDO::FETCH_ASSOC);
     }
 
     public function record(string $id, int $number, bool $counterless, string $body): string
