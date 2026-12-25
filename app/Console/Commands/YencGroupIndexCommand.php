@@ -11,6 +11,8 @@ use App\Services\NNTP\NNTPService;
 use App\Services\Yenc\ArticlePool;
 use App\Services\Yenc\CandidateReview;
 use App\Services\Yenc\GroupYield;
+use App\Services\Yenc\GroupSurvey;
+use App\Support\GermanVideo;
 use App\Services\Yenc\ParityEvidence;
 use App\Services\Yenc\UploadSearch;
 use App\Services\Yenc\StorageTrace;
@@ -25,7 +27,7 @@ final class YencGroupIndexCommand extends Command
 {
     private ?ParityEvidence $parity = null;
 
-    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=0} {--trace} {--patterns} {--headers-only} {--worker} {--review=}';
+    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=0} {--trace} {--patterns} {--headers-only} {--worker} {--review=} {--survey}';
 
     protected $description = 'Build a resumable metadata-only u4e index and compare against pending files';
 
@@ -61,10 +63,46 @@ final class YencGroupIndexCommand extends Command
 
             return self::FAILURE;
         }
-        if ($review !== '') {
+        if ($review !== '' || $this->option('survey')) {
             $this->line('Gruppenvergleich 7 UTC-Kalendertage einschliesslich heute');
             foreach (GroupYield::collect() as $row) {
                 $this->line('Gruppe '.json_encode($row, JSON_INVALID_UTF8_SUBSTITUTE));
+            }
+        }
+        if ($this->option('survey')) {
+            if ($this->option('report')) {
+                return self::SUCCESS;
+            }
+            $client = $this->client();
+            if ($client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) !== true) {
+                $this->error('NNTP connection failed.');
+
+                return self::FAILURE;
+            }
+            try {
+                $catalog = $client->getGroups();
+                if (! is_array($catalog)) {
+                    $this->error('No provider catalog.');
+
+                    return self::FAILURE;
+                }
+                $active = DB::table('usenet_groups')->where('active', 1)->orWhere('backfill', 1)->pluck('name')->all();
+                $names = GroupSurvey::candidates($catalog, $active);
+                $this->line('Filter=strikt. Nur Headerhinweise, keine Freischaltung. Gruppen: '.count($names));
+                $ok = 0;
+                foreach ($names as $name) {
+                    try {
+                        $sample = GroupSurvey::sample($client, $name);
+                    } catch (\Exception) {
+                        $sample = ['state' => 'error'];
+                    }
+                    $ok += (int) ($sample['state'] === 'ok');
+                    $this->line('Probe '.$name.' '.json_encode($sample));
+                }
+
+                return $ok ? self::SUCCESS : self::FAILURE;
+            } finally {
+                $client->doQuit();
             }
         }
         $group = DB::table('usenet_groups')->where('name', 'alt.binaries.u4e')->where('active', 1)->first();
@@ -366,6 +404,8 @@ final class YencGroupIndexCommand extends Command
                 arsort($ranking, SORT_NUMERIC);
                 $targets = array_replace($ranking, $targets);
             }
+            $deferred = $audit ? [] : array_fill_keys($index->parityMembers(), true);
+            $stats += ['auxiliary_deferred' => 0, 'unrelated_deferred' => 0];
             // Limit overview work too, including a pass over an already cached range.
             for ($window = 0; $high >= $first && $window < 512; $window++) {
                 if ($audit) {
@@ -399,6 +439,10 @@ final class YencGroupIndexCommand extends Command
                         continue;
                     }
                     $subject = $row['Subject'] ?? '';
+                    if (! $audit && (isset($deferred[hash('sha256', $id)]) || UploadSearch::parity($subject) || GermanVideo::auxiliary($subject))) {
+                        $stats['auxiliary_deferred']++;
+                        continue;
+                    }
                     $priority = $index->priority($id, $subject);
                     if ($priority === 2) {
                         for ($j = $n - 8; $j <= $n + 8; $j++) {
@@ -416,6 +460,10 @@ final class YencGroupIndexCommand extends Command
                 foreach ($queue as $key => $candidate) {
                     if ($candidate['priority'] === 0 && isset($near[$candidate['n']])) {
                         $queue[$key]['priority'] = 1;
+                    } elseif (! $audit && $candidate['priority'] === 0
+                        && ! preg_match('/\.(?:mkv|avi|mp4|m2ts|rar|[r-z]\d\d|7z|zip|iso|\d{3})\b/i', $map[$candidate['n']]['Subject'] ?? '')) {
+                        unset($queue[$key]);
+                        $stats['unrelated_deferred']++;
                     }
                 }
                 // The audit already orders each anchor with its closest candidates.

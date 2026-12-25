@@ -11,6 +11,23 @@ use Illuminate\Support\Facades\DB;
 
 final class GroupYield
 {
+    /** Stable order within tiers, with no change to the allocation per group. */
+    public static function prioritize(array $groups): array
+    {
+        $tier = static function ($row): int {
+            $name = is_string($row) ? $row : ($row->name ?? $row->groupname);
+
+            return match ($name) {
+                'alt.binaries.hdtv.german', 'alt.binaries.barbarella', 'alt.binaries.illuminaten' => 0,
+                'alt.binaries.u4e' => 2,
+                default => 1,
+            };
+        };
+        usort($groups, static fn ($a, $b) => $tier($a) <=> $tier($b));
+
+        return $groups;
+    }
+
     /** Seven UTC calendar days including today. Count retained releases once by primary group. */
     public static function collect(): array
     {

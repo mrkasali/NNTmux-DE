@@ -17,6 +17,9 @@ class BinariesRunner extends BaseRunner
                 $maxPerGroup
             )
         );
+        if (config('nntmux.german_video_only')) {
+            $work = \App\Services\Yenc\GroupYield::prioritize($work);
+        }
 
         $maxProcesses = (int) app(ConfigurationProvider::class)->ingestion()->binaryThreads;
 
@@ -80,6 +83,9 @@ class BinariesRunner extends BaseRunner
             INNER JOIN short_groups a ON g.active = 1 AND g.name = a.name
             ORDER BY a.last_record DESC'
         );
+        if (config('nntmux.german_video_only')) {
+            $groups = \App\Services\Yenc\GroupYield::prioritize($groups);
+        }
 
         if (empty($groups)) {
             $this->headerNone();

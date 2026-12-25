@@ -17,6 +17,9 @@ class ReleasesRunner extends BaseRunner
     public function releases(): void
     {
         $groups = DB::select('SELECT id, name FROM usenet_groups WHERE (active = 1 OR backfill = 1)');
+        if (config('nntmux.german_video_only')) {
+            $groups = \App\Services\Yenc\GroupYield::prioritize($groups);
+        }
         $maxProcesses = (int) app(ConfigurationProvider::class)->ingestion()->releaseThreads;
 
         $uGroups = [];
@@ -82,6 +85,9 @@ class ReleasesRunner extends BaseRunner
     public function updatePerGroup(): void
     {
         $groups = DB::select('SELECT id , name FROM usenet_groups WHERE (active = 1 OR backfill = 1)');
+        if (config('nntmux.german_video_only')) {
+            $groups = \App\Services\Yenc\GroupYield::prioritize($groups);
+        }
         $maxProcesses = (int) app(ConfigurationProvider::class)->ingestion()->releaseThreads;
 
         $count = count($groups);

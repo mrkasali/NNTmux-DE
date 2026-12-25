@@ -20,6 +20,15 @@ final class GroupMetadataIndexTest extends TestCase
         return $index;
     }
 
+    public function test_parity_deferral_uses_verified_pending_members(): void
+    {
+        $index = $this->index();
+        $index->record('a@test', 1, false, YencArticles::part('abc', 'a.PAR2', 9, 1, 1, 3));
+        self::assertSame([hash('sha256', 'a@test')], $index->parityMembers());
+        $index->pending([]);
+        self::assertSame([], $index->parityMembers());
+    }
+
     public function test_distant_parts_in_any_order_are_verified_once(): void
     {
         $index = $this->index();

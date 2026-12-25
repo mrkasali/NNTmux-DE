@@ -1,0 +1,81 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Yenc;
+
+use App\Models\Category;
+use App\Services\Binaries\SegmentSubject;
+use App\Support\GermanVideo;
+
+final class GroupSurvey
+{
+    /** No group activation, article bodies, or release creation. */
+    public static function candidates(iterable $catalog, array $active): array
+    {
+        $names = [];
+        foreach ($catalog as $item) {
+            $name = $item['group'] ?? '';
+            if (! preg_match('/^alt\.binaries\.[a-z0-9._-]{1,100}$/iD', $name)
+                || GermanVideo::excludedGroup($name) || in_array($name, $active, true)
+                || preg_match('/porn|xxx|hentai|eroti|adult|sex|audio|music|mp3|ebook|game/i', $name)) {
+                continue;
+            }
+            $video = preg_match('/movie|film|serie|hdtv|dvd|blu.?ray|tvseries|\.tv\b|\.hd\b/i', $name);
+            if ($name === 'alt.binaries.milo') {
+                $names[$name] = 0;
+            } elseif (preg_match('/german|deutsch|[.-](?:de|deu|ger)\b/i', $name)) {
+                $names[$name] = $video ? 1 : 2;
+            } elseif (in_array($name, ['alt.binaries.hdtv', 'alt.binaries.tv', 'alt.binaries.movies',
+                'alt.binaries.movies.hd', 'alt.binaries.multimedia', 'alt.binaries.tvseries'], true)) {
+                $names[$name] = 3;
+            }
+        }
+        asort($names);
+
+        return array_slice(array_keys($names), 0, 12);
+    }
+
+    public static function sample(object $client, string $name): array
+    {
+        $info = $client->selectGroup($name);
+        if (! is_array($info) || ! isset($info['first'], $info['last']) || $info['last'] < max(1, $info['first'])) {
+            return ['state' => 'unavailable'];
+        }
+        $seen = [];
+        $counts = ['headers' => 0, 'auxiliary' => 0, 'film_hints' => 0, 'episode_hints' => 0];
+        $first = max(1, (int) $info['first']);
+        foreach ([0, 4096, 32768] as $offset) {
+            $high = (int) $info['last'] - $offset;
+            if ($high < $first) {
+                break;
+            }
+            $rows = $client->getXOVER(max($first, $high - 511).'-'.$high);
+            if (! is_array($rows)) {
+                return ['state' => 'overview_failed'] + $counts;
+            }
+            foreach ($rows as $row) {
+                $counts['headers']++;
+                $subject = (string) ($row['Subject'] ?? '');
+                if (GermanVideo::auxiliary($subject) || UploadSearch::parity($subject)) {
+                    $counts['auxiliary']++;
+                    continue;
+                }
+                $title = SegmentSubject::parse($subject)[1] ?? $subject;
+                $key = strtolower(preg_replace('~\.part\d+\.rar\b|\.(?:rar|r\d\d)\b|\d+\s*/\s*\d+~i', '', $title));
+                if (isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $reason = GermanVideo::titleDecision(Category::TV_HD, $title, '');
+                if ($reason === 'accepted') {
+                    $counts['episode_hints']++;
+                } elseif ($reason === 'episode' && preg_match('/\b(?:19|20)\d{2}\b/', $title)) {
+                    $counts['film_hints']++;
+                }
+            }
+        }
+
+        return ['state' => $counts['headers'] ? 'ok' : 'empty'] + $counts;
+    }
+}

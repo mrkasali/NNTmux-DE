@@ -28,6 +28,7 @@ final class GroupMetadataIndex
         CREATE INDEX IF NOT EXISTS file_position ON segments(identity,slot);
         CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY, next_num INTEGER);
         CREATE TABLE IF NOT EXISTS daily (day TEXT PRIMARY KEY, used INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS parity_files (identity TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS names (identity TEXT PRIMARY KEY, digest TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS name_digest ON names(digest);
         CREATE TEMP TABLE IF NOT EXISTS pending (mid TEXT, binary_id INTEGER, slot INTEGER, total INTEGER, num INTEGER, reported INTEGER);
@@ -68,6 +69,15 @@ final class GroupMetadataIndex
         }
 
         return 0;
+    }
+
+    /** Exclude only the current pending members of files with verified PAR2 metadata. */
+    public function parityMembers(): array
+    {
+        return $this->db->query('SELECT p.mid FROM pending p JOIN
+            (SELECT DISTINCT q.binary_id FROM pending q JOIN segments s ON s.mid=q.mid
+            JOIN parity_files f ON f.identity=s.identity WHERE q.slot=s.slot AND q.total=s.total) a
+            ON a.binary_id=p.binary_id')->fetchAll(PDO::FETCH_COLUMN);
     }
 
     public function cursor(int $last): int
@@ -205,6 +215,9 @@ final class GroupMetadataIndex
 
     public function storeMetadata(string $id, int $number, bool $counterless, ?array $entry): string
     {
+        if (isset($entry[9]) && array_pop($entry)) {
+            $this->db->prepare('INSERT OR IGNORE INTO parity_files VALUES(?)')->execute([$entry[0]]);
+        }
         if ($this->known($id)) {
             return 'cached';
         }
@@ -218,7 +231,7 @@ final class GroupMetadataIndex
         return $entry === null ? 'unusable' : 'valid';
     }
 
-    /** @return list<int|string>|null */
+    /** @return list<int|string|bool>|null */
     public function metadata(string $body): ?array
     {
         $f = ArticleFrame::parse($body);
@@ -244,7 +257,7 @@ final class GroupMetadataIndex
         }
 
         return [hash('sha256', $f->header['name']."\0".$size), $size, $slot, $total, $lo, $hi,
-            hash('crc32b', $data), $whole, hash('sha256', $f->header['name'])];
+            hash('crc32b', $data), $whole, hash('sha256', $f->header['name']), (bool) preg_match('/\.par2$/iD', $f->header['name'])];
     }
 
     /** Combine independently validated CRC32B values in byte order (zlib convention). */

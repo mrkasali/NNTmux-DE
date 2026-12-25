@@ -67,6 +67,12 @@ final class GermanVideo
             return $category < 3000 ? 'film_size' : 'tv_size';
         }
 
+        return self::titleDecision($category, $title, $source, $audio);
+    }
+
+    /** Header evidence only. Admission still requires the full decision above. */
+    public static function titleDecision(int $category, string $title, string $source, string $audio = ''): string
+    {
         $text = $title.' '.$source;
         if (preg_match('~(?<![\pL\pN])(?:xxx|porn\w*|adult|erotik|erotica|hentai|sex|hardcore|onlyfans|18plus|audiobook|hörbuch|hoerbuch|podcast|soundtrack|ost|musicvideo|musikvideo|audio[ ._-]*only|tonspur|subpack|subfix|untertitel\w*|sample|trailer|sports?|bundesliga|ufc|wwe|nba|nfl|formula[ ._-]?1)(?![\pL\pN])|\.(?:mp3|flac|m4a|m4b|wav|ogg|srt|idx|sub|epub|pdf|exe|apk)\b~iu', $text) !== 0) {
             return 'blocked';

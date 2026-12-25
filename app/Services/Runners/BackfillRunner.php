@@ -188,6 +188,9 @@ class BackfillRunner extends BaseRunner
             $eligible->where('first_record_postdate', '>', Carbon::parse($settings->safeBackfillDate));
         }
         $names = $eligible->orderByDesc('first_record_postdate')->orderBy('id')->pluck('name')->all();
+        if (config('nntmux.german_video_only')) {
+            $names = \App\Services\Yenc\GroupYield::prioritize($names);
+        }
         $budget = $quantity * ($safe ? $threads : count($names));
         $commands = [];
         foreach (GroupBackfillWindow::distribute($names, $budget) as $name => $amount) {
