@@ -10,6 +10,29 @@ use PHPUnit\Framework\TestCase;
 
 final class GermanVideoTest extends TestCase
 {
+    public function test_explicit_series_classification_keeps_final_filter(): void
+    {
+        foreach ([
+            'Family.Guy.S22E03.German.DL.1080p.WEB-DL' => Category::TV_HD,
+            'Family Guy Staffel 8 Deutsch 576p' => Category::TV_SD,
+            'One.Piece.1100.German.1080p' => Category::TV_ANIME,
+            'One_Piece_Folge_0123_Deutsch_720p' => Category::TV_ANIME,
+            'One.Piece.S01E01.German.2160p' => Category::TV_UHD,
+        ] as $title => $expected) {
+            $category = GermanVideo::seriesCategory(Category::OTHER_MISC, $title, '');
+            self::assertSame($expected, $category);
+            self::assertTrue(GermanVideo::allows($category, $title, '', 150000000, 2));
+            self::assertFalse(GermanVideo::allows($category, $title, '', 150000000, 2, '', 1));
+            self::assertFalse(GermanVideo::allows($category, $title, '', 150000000, 2, '', 0, 'eng'));
+            self::assertFalse(GermanVideo::allows($category, $title, '', 90000000, 2));
+        }
+        foreach (['One.Piece.2023.German.1080p', 'One.Piece.1080p.German', 'One.Piece.1100.German.Subs.1080p',
+            'One.Piece.1100.German.OST.1080p', 'Family.Guy.S01E01.English.720p', 'Family.Guy.S01E01.German.720p.XXX'] as $name) {
+            self::assertSame(Category::OTHER_MISC, GermanVideo::seriesCategory(Category::OTHER_MISC, $name, ''));
+        }
+        self::assertSame(Category::OTHER_HASHED, GermanVideo::seriesCategory(Category::OTHER_HASHED, 'One.Piece.1111.German.1080p', ''));
+    }
+
     public function test_decision_reports_the_first_failing_rule(): void
     {
         $film = 'Film.2025.German.1080p';

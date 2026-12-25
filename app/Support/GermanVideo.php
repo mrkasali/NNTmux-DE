@@ -39,7 +39,48 @@ final class GermanVideo
 
     public static function auxiliary(string $subject): bool
     {
-        return preg_match('~\.(?:nfo|sfv|par2?|srr|nzb(?:\.gz)?|md5|txt|jpe?g|png|srt|sub|idx|ass)(?=["\s\]\)]|$)|(?<![a-z0-9])(?:samples?|trailers?)(?![a-z0-9])~i', $subject) === 1;
+        return preg_match('~\.(?:nfo|sfv|par2?|srr|nzb(?:\.gz)?|md5|sha256|txt|jpe?g|png|srt|sub|idx|ass)(?=["\s\]\)]|$)|(?<![a-z0-9])(?:samples?|trailers?)(?![a-z0-9])~i', $subject) === 1;
+    }
+
+    // Classification only. The caller must still check payload, language, group and password.
+    public static function seriesCategory(int $category, string $title, string $source): int
+    {
+        if ($category !== Category::OTHER_MISC && ! in_array($category, self::CATEGORIES, true)) {
+            return $category;
+        }
+        if (preg_match('~(?<![a-z0-9])(?:movie|film|manga|comic|ost|ova|live[ ._-]*action|the[ ._-]+movie)(?![a-z0-9])~i', $title.' '.$source)) {
+            return $category;
+        }
+        foreach ([$title, $source] as $name) {
+            if (! preg_match('~(?<![a-z0-9])(family[ ._-]+guy|one[ ._-]+piece)[ ._-]+(.+)~i', $name, $match)) {
+                continue;
+            }
+            $onePiece = str_starts_with(strtolower($match[1]), 'one');
+            $episode = $match[2];
+            $absolute = $onePiece && preg_match('~^(?:(?:e|ep|episode|folge)[ ._-]*)?(?!19\d\d|20\d\d)(?!0{2,4}(?!\d))\d{2,4}(?![a-z0-9]|[ ._-]*(?:/|bit\b|[pi]\b|fps\b|of\b))~i', $episode);
+            if (! $absolute && ! preg_match('~^(?:s\d{1,3}(?:[ ._-]?e\d{1,4})?|\d{1,2}x\d{1,3}|(?:staffel|season|episode|folge)[ ._-]*\d{1,4})(?![a-z0-9])~i', $episode)) {
+                continue;
+            }
+            if (self::titleDecision(Category::TV_ANIME, $name, '') !== 'accepted') {
+                continue;
+            }
+            if ($onePiece && ($absolute || preg_match('~(?:^|[ ._-])(?:anime|s\d{1,3}e\d{3,4})(?![a-z0-9])~i', $episode))) {
+                return Category::TV_ANIME;
+            }
+            if ($category >= 5000 && ! in_array($category, [Category::TV_OTHER, Category::TV_DOCU, Category::TV_ANIME], true)) {
+                return $category;
+            }
+            if ($onePiece && $category === Category::TV_ANIME) {
+                return $category;
+            }
+            return match (true) {
+                (bool) preg_match('~(?<![a-z0-9])(?:2160[pi]|4k|uhd)(?![a-z0-9])~i', $name) => Category::TV_UHD,
+                (bool) preg_match('~(?<![a-z0-9])(?:1080[pi]|720[pi]|hdtv)(?![a-z0-9])~i', $name) => Category::TV_HD,
+                (bool) preg_match('~(?<![a-z0-9])(?:480[pi]|576[pi]|dvdrip)(?![a-z0-9])~i', $name) => Category::TV_SD,
+                default => Category::TV_OTHER,
+            };
+        }
+        return $category;
     }
 
     public static function allows(int $category, string $title, string $source, int $size, int $files, string $group = '', int $password = 0, string $audio = ''): bool

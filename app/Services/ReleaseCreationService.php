@@ -281,6 +281,11 @@ class ReleaseCreationService
                     $releaseData['passwordstatus'] = $passwordStatus;
                 }
 
+                if ($metrics !== null) {
+                    $releaseData['categories_id'] = GermanVideo::seriesCategory(
+                        (int) $releaseData['categories_id'], $searchName, (string) $collection->subject
+                    );
+                }
                 if ($metrics !== null && ($reason = GermanVideo::decision(
                     (int) $releaseData['categories_id'], $searchName, (string) $collection->subject,
                     (int) ($payload[$collection->id] ?? 0), (int) $collection->totalfiles,

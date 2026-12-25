@@ -8,7 +8,6 @@ use App\Enums\CollectionFileCheckStatus as Status;
 use App\Services\Binaries\BinaryHandler;
 use App\Services\Binaries\CollectionHandler;
 use App\Services\NNTP\NNTPService;
-use App\Services\Yenc\ArticleFrame;
 use App\Services\Yenc\SegmentProof;
 use App\Services\YencService;
 use Illuminate\Console\Command;
@@ -85,9 +84,9 @@ final class MergeIlluminaten extends Command
                     $state = $this->snapshot($cids, $ids, (int) $group->id);
                     [, $files, $parts, $references] = $state;
                     $proof = new SegmentProof($this->articles($parts), (int) $files[0]->totalparts, $decoder);
-                    $this->companions($references, $proof, $decoder);
+                    $summary = $this->companions($references, $proof, $decoder);
                     if (! $proof->sources()) {
-                        $this->line("$label held: no whole checksum");
+                        $this->line("$label held: no whole checksum ($summary)");
                         continue;
                     }
                     $result = 'verified';
@@ -142,7 +141,8 @@ final class MergeIlluminaten extends Command
         }
         $refs = $read(DB::table('binaries')->whereIn('collections_id', $cids)->whereNotIn('id', $ids)
             ->whereColumn('currentparts', 'totalparts')->whereBetween('totalparts', [1, 128])
-            ->where(fn ($q) => $q->where('name', 'like', '%.sfv%')->orWhere('name', 'like', '%.par2%'))
+            ->where(fn ($q) => $q->where('name', 'like', '%.sfv%')->orWhere('name', 'like', '%.par2%')
+                ->orWhere('name', 'like', '%.md5%')->orWhere('name', 'like', '%.sha256%'))
             ->orderBy('id')->limit(17));
         if (count($refs) > 16) {
             throw new RuntimeException('too many references');
@@ -182,34 +182,21 @@ final class MergeIlluminaten extends Command
         }
     }
 
-    private function companions(array $references, SegmentProof $proof, YencService $decoder): void
+    private function companions(array $references, SegmentProof $proof, YencService $decoder): string
     {
-        foreach ($references as $parts) {
-            $data = '';
-            $name = null;
-            $size = null;
-            $checks = [];
-            foreach ($this->articles($parts) as $index => $raw) {
-                $frame = ArticleFrame::parse($raw);
-                $chunk = $decoder->decode($raw);
-                $name ??= $frame->header['name'] ?? '';
-                $size ??= (int) ($frame->header['size'] ?? 0);
-                if (! $frame || ! is_string($chunk) || $size > 16777216 || $name !== $frame->header['name']
-                    || $size !== (int) $frame->header['size'] || (int) ($frame->part['begin'] ?? 1) !== strlen($data) + 1
-                    || (int) ($frame->header['part'] ?? 1) !== (int) $parts[$index]->partnumber
-                    || (int) ($frame->header['total'] ?? count($parts)) !== count($parts)) {
-                    throw new RuntimeException('reference integrity');
+        $types = [];
+        foreach ($references as $id => $parts) {
+            try {
+                $types[] = $proof->companion($this->articles($parts), count($parts), $decoder);
+            } catch (RuntimeException $e) {
+                if ($e->getMessage() === 'budget') {
+                    throw $e;
                 }
-                $data .= $chunk;
-                if (isset($frame->trailer['crc32'])) {
-                    $checks[] = strtolower($frame->trailer['crc32']);
-                }
+                throw new RuntimeException("reference #$id: ".$e->getMessage(), 0, $e);
             }
-            if (strlen($data) !== $size || (! $checks && count($parts) === 1) || array_diff($checks, [hash('crc32b', $data)])) {
-                throw new RuntimeException('reference checksum');
-            }
-            $proof->evidence($name, $data);
         }
+
+        return $types ? 'checked '.implode(',', $types) : 'no complete companion';
     }
 
     private function move(array $state): void

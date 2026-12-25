@@ -57,8 +57,43 @@ final class SegmentProofTest extends TestCase
         $packet = "PAR2\0PKT".pack('P', strlen($bytes) + 32).md5($bytes, true).$bytes;
         $proof->evidence('x.par2', $packet);
         self::assertSame(['PAR2'], $proof->sources());
+        $bare = new SegmentProof(self::parts(), 2, new YencService);
+        $raw = preg_replace('/ crc32=\w+$/', '', YencArticles::article($packet));
+        self::assertSame('par2', $bare->companion([$raw], 1, new YencService));
+        self::assertSame(['PAR2'], $bare->sources());
         $this->expectException(RuntimeException::class);
         $proof->evidence('x.par2', substr($packet, 0, -1).'x');
+    }
+
+    public function test_single_part_reference_with_pcrc_and_bom(): void
+    {
+        $proof = new SegmentProof(self::parts(), 2, new YencService);
+        $sfv = "\xef\xbb\xbf\".\\de.rar\" ".strtoupper(hash('crc32b', 'abcd'))."\r";
+        $raw = YencArticles::part($sfv, 'index.sfv', strlen($sfv), 1, 1, 1);
+        self::assertSame('sfv', $proof->companion([$raw], 1, new YencService));
+        self::assertSame(['SFV'], $proof->sources());
+        $this->expectException(RuntimeException::class);
+        $proof->companion([$raw.' crc32=00000000'], 1, new YencService);
+    }
+
+    public function test_unprotected_sfv_cannot_certify(): void
+    {
+        $proof = new SegmentProof(self::parts(), 2, new YencService);
+        $raw = str_replace('fixture file.bin', 'index.sfv', YencArticles::article('de.rar '.hash('crc32b', 'abcd')));
+        $this->expectExceptionMessage('reference missing CRC');
+        $proof->companion([preg_replace('/ crc32=\w+$/', '', $raw)], 1, new YencService);
+    }
+
+    public function test_manifest_checks_exact_target_and_rejects_conflict(): void
+    {
+        $proof = new SegmentProof(self::parts(), 2, new YencService);
+        $proof->evidence('x.md5', md5('abcd').' *other/de.rar');
+        self::assertSame([], $proof->sources());
+        $proof->evidence('x.md5', md5('abcd').' *de.rar');
+        $proof->evidence('x.sha256', hash('sha256', 'abcd').'  ./de.rar');
+        self::assertSame(['MD5', 'SHA256'], $proof->sources());
+        $this->expectExceptionMessage('conflict-MD5');
+        $proof->evidence('x.md5', md5('abcd!').' *de.rar');
     }
 
     public function test_complete_crc(): void

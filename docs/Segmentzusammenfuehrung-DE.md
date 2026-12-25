@@ -16,7 +16,10 @@ Die Datumswerte der Sammlungen dürfen höchstens 15 Minuten auseinanderliegen.
 Diese Grenze ist eine Heuristik. Name, Absender, Dateinummer, Dateianzahl,
 Teilnummern, yEnc-Größe, Bytebereiche und Einzelprüfsummen müssen zusammenpassen.
 Als Nachweis der Gesamtdatei zählt die yEnc-CRC32 oder ein passender Eintrag
-in einer vollständigen SFV- oder PAR2-Datei derselben Sammlungen. Die Suche
+in einer vollständigen SFV-, MD5-, SHA256- oder PAR2-Datei derselben Sammlungen.
+Bei einteiligen Begleitdateien wird auch die CRC des einzigen Teils geprüft.
+PAR2-Pakete können durch ihre internen Prüfsummen bestätigt werden. Eine
+angegebene falsche Prüfsumme führt immer zum Abbruch für diesen Kandidaten. Die Suche
 berücksichtigt maximal 16 im Betreff erkennbare Begleitdateien mit jeweils
 höchstens 128 Teilen und 16 MiB. Fehlende oder widersprüchliche Nachweise
 führen zu keiner Änderung. Prüfsummen bestätigen keine Herkunft oder Sprache.

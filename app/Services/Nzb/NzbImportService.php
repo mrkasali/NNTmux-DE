@@ -649,6 +649,9 @@ class NzbImportService
             $categoryId = (int) $determinedCategory['categories_id'];
         }
 
+        if (config('nntmux.german_video_only')) {
+            $categoryId = GermanVideo::seriesCategory((int) $categoryId, $escapedSearchName, (string) $escapedSubject);
+        }
         if (config('nntmux.german_video_only') && ($reason = GermanVideo::decision(
             (int) $categoryId, $escapedSearchName, (string) $escapedSubject, (int) ($nzbDetails['payloadSize'] ?? 0),
             (int) $nzbDetails['totalFiles'], (string) $nzbDetails['groupName']

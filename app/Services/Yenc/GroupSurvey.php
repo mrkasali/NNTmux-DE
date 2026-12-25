@@ -14,7 +14,7 @@ final class GroupSurvey
     public static function candidates(iterable $catalog, array $active): array
     {
         $names = [];
-        $targets = ['series' => [], 'hdtv' => [], 'web' => []];
+        $targets = ['series' => [], 'hdtv' => [], 'web' => [], 'animation' => []];
         foreach ($catalog as $item) {
             $name = $item['group'] ?? '';
             if (! preg_match('/^alt\.binaries\.[a-z0-9._-]{1,100}$/iD', $name)
@@ -24,6 +24,7 @@ final class GroupSurvey
             }
             $de = preg_match('/german|deutsch|[.-](?:de|deu|ger)\b/i', $name);
             $topic = match (true) {
+                (bool) preg_match('/[._-](?:anime|animation|cartoons?)(?:[._-]|$)/i', $name) => 'animation',
                 (bool) preg_match('/web[._-]?(?:dl|rip)\b/i', $name) => 'web',
                 (bool) preg_match('/(?:uhd|hd)[._-]?tv\b/i', $name) => 'hdtv',
                 (bool) preg_match('/[._-](?:tv|tvseries|tvshows?|series?|serien|staffel|episodes?)(?:[._-]|$)/i', $name) => 'series',
@@ -93,9 +94,14 @@ final class GroupSurvey
                     continue;
                 }
                 $seen[$key] = true;
-                $reason = GermanVideo::titleDecision(Category::TV_HD, $title, '');
+                $category = GermanVideo::seriesCategory(Category::TV_HD, $title, '');
+                $reason = GermanVideo::titleDecision($category, $title, '');
                 if ($reason === 'accepted') {
                     $counts['episode_hints']++;
+                    if (preg_match('/(?<![a-z0-9])(family[ ._-]+guy|one[ ._-]+piece)(?![a-z0-9])/i', $title, $series)) {
+                        $field = strtolower($series[1][0]) === 'f' ? 'family_guy_hints' : 'one_piece_hints';
+                        $counts[$field] = ($counts[$field] ?? 0) + 1;
+                    }
                 } elseif ($reason === 'episode' && preg_match('/\b(?:19|20)\d{2}\b/', $title)) {
                     $counts['film_hints']++;
                 } else {
