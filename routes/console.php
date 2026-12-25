@@ -18,6 +18,10 @@ Artisan::command('de:video-filter {--apply}', function () {
     $this->line(json_encode(app(GermanVideoCleanup::class)->run((bool) $this->option('apply')), JSON_THROW_ON_ERROR));
 });
 
+if (config('nntmux.german_video_only') && config('nntmux.merge_illuminaten')) {
+    Schedule::command('de:merge-segments --apply')->dailyAt('04:17')->withoutOverlapping();
+}
+
 if (config('nntmux.german_video_only') && config('nntmux.purge_non_german_video')) {
     Schedule::command('de:video-filter --apply')->hourly()->withoutOverlapping();
 }
