@@ -99,6 +99,16 @@ class ReleaseCreationService
             $bindings
         );
         $releaseGroupIds = $this->loadReleaseGroupIds($collections);
+        $payload = [];
+        if (config('nntmux.german_video_only') && $collections !== []) {
+            $files = DB::table('binaries')->whereIn('collections_id', array_column($collections, 'id'))
+                ->select(['collections_id', 'name', 'partsize'])->cursor();
+            foreach ($files as $file) {
+                if (! GermanVideo::auxiliary((string) $file->name)) {
+                    $payload[$file->collections_id] = ($payload[$file->collections_id] ?? 0) + (int) $file->partsize;
+                }
+            }
+        }
 
         if ($echoCLI && $collections !== []) {
             cli()->primary(\count($collections).' Collections ready to be converted to releases.', true);
@@ -270,6 +280,7 @@ class ReleaseCreationService
 
                 if (config('nntmux.german_video_only') && ! GermanVideo::allows(
                     (int) $releaseData['categories_id'], $searchName, (string) $collection->subject,
+                    (int) ($payload[$collection->id] ?? 0), (int) $collection->totalfiles,
                     (string) $collection->gname, (int) $passwordStatus
                 )) {
                     $claimed = DB::table('collections')->where('id', $collection->id)

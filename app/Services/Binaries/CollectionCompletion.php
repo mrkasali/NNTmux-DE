@@ -95,6 +95,9 @@ final class CollectionCompletion
      */
     public static function holdIncomplete(array $ids, CollectionFileCheckStatus $status, int $threshold): void
     {
+        if (config('nntmux.german_video_only')) {
+            $threshold = 100;
+        }
         $rows = DB::table('collections as c')
             ->leftJoin('binaries as b', 'b.collections_id', '=', 'c.id')
             ->whereIn('c.id', $ids)->where('c.filecheck', $status->value)

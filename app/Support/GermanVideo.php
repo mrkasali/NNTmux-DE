@@ -26,13 +26,24 @@ final class GermanVideo
     public static function acceptsDocument(array $row): bool
     {
         return self::allows((int) ($row['categories_id'] ?? 0), (string) ($row['searchname'] ?? ''),
-            (string) ($row['name'] ?? ''), (string) ($row['group_name'] ?? ''),
-            (int) ($row['passwordstatus'] ?? 0), (string) ($row['media_audio_language'] ?? ''));
+            (string) ($row['name'] ?? ''), (int) ($row['size'] ?? 0), (int) ($row['totalpart'] ?? 0),
+            (string) ($row['group_name'] ?? ''), (int) ($row['passwordstatus'] ?? 0),
+            (string) ($row['media_audio_language'] ?? ''));
     }
 
-    public static function allows(int $category, string $title, string $source, string $group = '', int $password = 0, string $audio = ''): bool
+    public static function auxiliary(string $subject): bool
+    {
+        return preg_match('~\.(?:nfo|sfv|par2?|srr|nzb(?:\.gz)?|md5|txt|jpe?g|png|srt|sub|idx|ass)(?=["\s\]\)]|$)|(?<![a-z0-9])(?:samples?|trailers?)(?![a-z0-9])~i', $subject) === 1;
+    }
+
+    public static function allows(int $category, string $title, string $source, int $size, int $files, string $group = '', int $password = 0, string $audio = ''): bool
     {
         if ($password > 0 || ! in_array($category, self::CATEGORIES, true) || self::excludedGroup($group)) {
+            return false;
+        }
+
+        $minimum = $category < 3000 ? 300_000_000 : 100_000_000;
+        if ($size < $minimum || $files < 1 || ($files === 1 && (self::auxiliary($source) || self::auxiliary($title)))) {
             return false;
         }
 

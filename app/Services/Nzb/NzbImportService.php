@@ -362,6 +362,9 @@ class NzbImportService
     protected function scanNZBFile(mixed &$nzbXML, mixed $nzbFileName = '', mixed $source = ''): NzbImportStatus
     {
         $totalFiles = $totalSize = $groupID = 0;
+        $coverage = config('nntmux.german_video_only') ? new \App\Services\Binaries\CollectionCompletion : null;
+        $payload = 0;
+        $firstPayload = null;
         $isBlackListed = $groupName = $firstName = $posterName = $postDate = false;
 
         // Go through the NZB, get the details, look if it's blacklisted, look if we have the groups.
@@ -431,9 +434,31 @@ class NzbImportService
             // If we found a group and it's not blacklisted.
             if ($groupID !== -1 && ! $isBlackListed) {
                 // Get the size of the release.
+                $bytes = 0;
+                $numbers = [];
                 if (\count($file->segments->segment) > 0) {
                     foreach ($file->segments->segment as $segment) {
-                        $totalSize += (int) $segment->attributes()->bytes;
+                        $bytes += (int) $segment->attributes()->bytes;
+                        if ($coverage !== null) {
+                            $number = (int) $segment->attributes()->number;
+                            if ($number < 1 || isset($numbers[$number]) || trim((string) $segment) === '' || (int) $segment->attributes()->bytes < 1) {
+                                return NzbImportStatus::Blacklisted;
+                            }
+                            $numbers[$number] = true;
+                        }
+                    }
+                }
+                $totalSize += $bytes;
+                if ($coverage !== null) {
+                    $name = $msg['Subject'];
+                    $expected = preg_match('~\byEnc\s+\(\d+/(\d+)\)~i', $name, $parts) ? (int) $parts[1] : count($numbers);
+                    if (! $numbers || max(array_keys($numbers)) !== count($numbers)) {
+                        return NzbImportStatus::Blacklisted;
+                    }
+                    $coverage->add($name, 0, $expected, count($numbers));
+                    if (! GermanVideo::auxiliary($name)) {
+                        $payload += $bytes;
+                        $firstPayload ??= $name;
                     }
                 }
             } else {
@@ -454,6 +479,10 @@ class NzbImportService
         // After scanning all files, persist any matched whitelist/blacklist usage
         $this->blacklistService->updateBlacklistUsage($this->blacklistService->getAndClearIdsToUpdate());
 
+        if ($coverage !== null && (! $coverage->eligible(0, 100) || $firstPayload === null)) {
+            return NzbImportStatus::Blacklisted;
+        }
+        $firstName = $firstPayload ?? $firstName;
         // Try to insert the NZB details into the DB.
         return $this->insertNZB(
             [
@@ -465,6 +494,7 @@ class NzbImportService
                 'groupName' => $groupName,
                 'totalFiles' => $totalFiles,
                 'totalSize' => $totalSize,
+                'payloadSize' => $payload,
                 'nzbCategoryId' => $this->resolveNzbCategoryId($nzbXML),
             ]
         );
@@ -615,7 +645,8 @@ class NzbImportService
         }
 
         if (config('nntmux.german_video_only') && ! GermanVideo::allows(
-            (int) $categoryId, $escapedSearchName, (string) $escapedSubject, (string) $nzbDetails['groupName']
+            (int) $categoryId, $escapedSearchName, (string) $escapedSubject, (int) ($nzbDetails['payloadSize'] ?? 0),
+            (int) $nzbDetails['totalFiles'], (string) $nzbDetails['groupName']
         )) {
             return NzbImportStatus::Blacklisted;
         }
