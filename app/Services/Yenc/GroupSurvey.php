@@ -14,11 +14,23 @@ final class GroupSurvey
     public static function candidates(iterable $catalog, array $active): array
     {
         $names = [];
+        $targets = ['series' => [], 'hdtv' => [], 'web' => []];
         foreach ($catalog as $item) {
             $name = $item['group'] ?? '';
             if (! preg_match('/^alt\.binaries\.[a-z0-9._-]{1,100}$/iD', $name)
                 || GermanVideo::excludedGroup($name) || in_array($name, $active, true)
-                || preg_match('/porn|xxx|hentai|eroti|adult|sex|audio|music|mp3|ebook|game/i', $name)) {
+                || preg_match('/porn|xxx|hentai|eroti|adult|sex|audio|music|mp3|ebook|game|tonspur|xbox|playstation|cover|subtitle|soundtrack|flac|mpg3|warez|sports?|nintendo|hentai|musik/i', $name)) {
+                continue;
+            }
+            $de = preg_match('/german|deutsch|[.-](?:de|deu|ger)\b/i', $name);
+            $topic = match (true) {
+                (bool) preg_match('/web[._-]?(?:dl|rip)\b/i', $name) => 'web',
+                (bool) preg_match('/(?:uhd|hd)[._-]?tv\b/i', $name) => 'hdtv',
+                (bool) preg_match('/[._-](?:tv|tvseries|tvshows?|series?|serien|staffel|episodes?)(?:[._-]|$)/i', $name) => 'series',
+                default => null,
+            };
+            if ($topic !== null) {
+                $targets[$topic][$name] = $de ? 0 : 1;
                 continue;
             }
             $video = preg_match('/movie|film|serie|hdtv|dvd|blu.?ray|tvseries|\.tv\b|\.hd\b/i', $name);
@@ -31,9 +43,23 @@ final class GroupSurvey
                 $names[$name] = 3;
             }
         }
+        // Reserve sample slots for every topic even in DVD-heavy provider catalogs.
+        $selected = [];
+        foreach ($targets as $topic => $bucket) {
+            ksort($bucket);
+            asort($bucket);
+            $targets[$topic] = array_keys($bucket);
+        }
+        for ($i = 0; $i < 12 && count($selected) < 12; $i++) {
+            foreach ($targets as $bucket) {
+                if (isset($bucket[$i])) {
+                    $selected[] = $bucket[$i];
+                }
+            }
+        }
         asort($names);
 
-        return array_slice(array_keys($names), 0, 12);
+        return array_slice(array_merge($selected, array_keys($names)), 0, 12);
     }
 
     public static function sample(object $client, string $name): array
@@ -43,7 +69,7 @@ final class GroupSurvey
             return ['state' => 'unavailable'];
         }
         $seen = [];
-        $counts = ['headers' => 0, 'auxiliary' => 0, 'film_hints' => 0, 'episode_hints' => 0];
+        $counts = ['headers' => 0, 'auxiliary' => 0, 'film_hints' => 0, 'episode_hints' => 0, 'hdtv_hints' => 0, 'webdl_hints' => 0];
         $first = max(1, (int) $info['first']);
         foreach ([0, 4096, 32768] as $offset) {
             $high = (int) $info['last'] - $offset;
@@ -72,7 +98,12 @@ final class GroupSurvey
                     $counts['episode_hints']++;
                 } elseif ($reason === 'episode' && preg_match('/\b(?:19|20)\d{2}\b/', $title)) {
                     $counts['film_hints']++;
+                } else {
+                    continue;
                 }
+                // Source tags are subsets, not additional titles.
+                $counts['hdtv_hints'] += (int) preg_match('/(?<![a-z0-9])hdtv(?![a-z0-9])/i', $title);
+                $counts['webdl_hints'] += (int) preg_match('/(?<![a-z0-9])web[ ._-]?dl(?![a-z0-9])/i', $title);
             }
         }
 
