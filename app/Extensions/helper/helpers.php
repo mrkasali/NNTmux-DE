@@ -388,6 +388,10 @@ if (! function_exists('release_flag')) {
         $code = $language = '';
 
         switch (true) {
+            case \App\Support\GermanContent::matches($text):
+                $code = 'DE';
+                $language = 'Deutsch';
+                break;
             case stripos($text, 'Arabic') !== false:
                 $code = 'PK';
                 $language = 'Arabic';
@@ -419,10 +423,6 @@ if (! function_exists('release_flag')) {
             case preg_match('/French|Vostfr|Multi/i', $text):
                 $code = 'FR';
                 $language = 'French';
-                break;
-            case preg_match('/German(bed)?|\bger\b/i', $text):
-                $code = 'DE';
-                $language = 'German';
                 break;
             case preg_match('/\bGreek\b/i', $text):
                 $code = 'GR';

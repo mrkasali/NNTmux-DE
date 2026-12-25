@@ -7,6 +7,7 @@ namespace App\Services\Categorization\Categorizers;
 use App\Models\Category;
 use App\Services\Categorization\CategorizationResult;
 use App\Services\Categorization\ReleaseContext;
+use App\Support\GermanContent;
 
 /**
  * Categorizer for TV content including HD, SD, UHD, Anime, Sports, Documentaries, etc.
@@ -440,6 +441,10 @@ class TvCategorizer extends AbstractCategorizer
             return null;
         }
         $name = $context->releaseName;
+
+        if (GermanContent::matches($name)) {
+            return null;
+        }
 
         // Exclusions for false positives
         if (preg_match('/Nevens[._ -]Portuguese|Martin[._ -]Compstons|Formula[- ._]?\d?/i', $name)) {

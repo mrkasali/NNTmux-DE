@@ -7,6 +7,7 @@ namespace App\Services\TvProcessing\Providers;
 use App\Exceptions\TvProviderException;
 use App\Services\TmdbClient;
 use App\Services\TvdbClient;
+use App\Support\GermanContent;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -43,8 +44,8 @@ class TvdbProvider extends AbstractTvProvider
     }
 
     /**
-     * The highest scoring series of a search response, comparing its name, English
-     * translation and aliases; null when nothing scores.
+     * The highest scoring series of a search response, comparing its name, German and English
+     * translations and aliases; null when nothing scores.
      *
      * @param  list<array<string, mixed>>  $response
      */
@@ -58,7 +59,7 @@ class TvdbProvider extends AbstractTvProvider
                 continue;
             }
 
-            $names = [(string) $show->name, $this->englishName($show)];
+            $names = [(string) $show->name, ...array_values(GermanContent::translations($show->translations ?? [], 'name'))];
             foreach (\is_array($show->aliases ?? null) ? $show->aliases : [] as $alias) {
                 if (\is_string($alias)) {
                     $names[] = $alias;
@@ -75,14 +76,6 @@ class TvdbProvider extends AbstractTvProvider
         }
 
         return $highest;
-    }
-
-    /** The English title of a search result, or '' when TVDB has none. */
-    private function englishName(object $show): string
-    {
-        $translations = \is_array($show->translations ?? null) ? $show->translations : [];
-
-        return trim((string) ($translations['eng'] ?? ''));
     }
 
     public function resolveSiteId(array $knownIds): int
@@ -183,16 +176,17 @@ class TvdbProvider extends AbstractTvProvider
             $this->posterUrl = (string) ($poster['image'] ?? '');
         }
 
-        // Store English titles; the original-language name stays findable as an alias.
         $originalName = (string) $show->name;
-        $englishName = \is_object($show) ? $this->englishName($show) : '';
-        $title = $englishName !== '' ? $englishName : $originalName;
+        $names = GermanContent::translations($show->translations ?? [], 'name');
+        $title = $names['deu'] ?? $names['eng'] ?? $originalName;
         $aliases = \is_array($show->aliases ?? null) ? $show->aliases : [];
-        if ($title !== $originalName) {
-            $aliases[] = $originalName;
+        foreach ([$originalName, $names['eng'] ?? ''] as $alias) {
+            if ($alias !== '' && $alias !== $title && ! in_array($alias, $aliases, true)) {
+                $aliases[] = $alias;
+            }
         }
-        $overviews = \is_array($show->overviews ?? null) ? $show->overviews : [];
-        $summary = (string) ($overviews['eng'] ?? ($show->overview ?? ''));
+        $overviews = GermanContent::translations($show->overviews ?? [], 'overview');
+        $summary = $overviews['deu'] ?? $overviews['eng'] ?? (string) ($show->overview ?? '');
 
         $imdbId = $this->imdbId($show);
 
@@ -266,23 +260,9 @@ class TvdbProvider extends AbstractTvProvider
             'country' => (string) ($series['originalCountry'] ?? ''),
             'network' => (string) ($series['originalNetwork']['name'] ?? ''),
             'remote_ids' => \is_array($series['remoteIds'] ?? null) ? $series['remoteIds'] : [],
-            'translations' => array_filter(['eng' => self::englishTranslation($translations['nameTranslations'] ?? null, 'name')]),
-            'overviews' => array_filter(['eng' => self::englishTranslation($translations['overviewTranslations'] ?? null, 'overview')]),
+            'translations' => GermanContent::translations($translations['nameTranslations'] ?? [], 'name'),
+            'overviews' => GermanContent::translations($translations['overviewTranslations'] ?? [], 'overview'),
         ];
-    }
-
-    /**
-     * The English entry of a TVDB translation list, skipping alternative titles; '' when there is none.
-     */
-    private static function englishTranslation(mixed $translations, string $field): string
-    {
-        foreach (\is_array($translations) ? $translations : [] as $translation) {
-            if (\is_array($translation) && ($translation['language'] ?? '') === 'eng' && empty($translation['isAlias'])) {
-                return trim((string) ($translation[$field] ?? ''));
-            }
-        }
-
-        return '';
     }
 
     /** The numeric IMDb id among a series' remote ids, or '' when TVDB lists none. */

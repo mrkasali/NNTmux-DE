@@ -7,6 +7,7 @@ namespace App\Services\Categorization\Categorizers;
 use App\Models\Category;
 use App\Services\Categorization\CategorizationResult;
 use App\Services\Categorization\ReleaseContext;
+use App\Support\GermanContent;
 
 /**
  * Categorizer for Movie content including HD, SD, UHD, 3D, Blu-ray, DVD, etc.
@@ -234,6 +235,10 @@ class MovieCategorizer extends AbstractCategorizer
 
     protected function checkForeign(string $name): ?CategorizationResult
     {
+        if (GermanContent::matches($name)) {
+            return null;
+        }
+
         // Comprehensive foreign patterns from Categorize.php
         if (preg_match('/(NLsubs|danish|flemish|Deutsch|dutch|German|heb|hebrew|nl[._ -]?sub|dub(bed|s)?|\.NL|norwegian|swedish|swesub|spanish|catalan|Staffel)[._ -]|\(german\)|Multisub/i', $name)) {
             return $this->matched(Category::MOVIE_FOREIGN, 0.85, 'foreign_lang');

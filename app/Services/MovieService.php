@@ -13,6 +13,7 @@ use App\Models\Release;
 use App\Services\Configuration\ConfigurationProvider;
 use App\Services\Releases\ReleaseBrowseService;
 use App\Services\TvProcessing\Providers\TraktProvider;
+use App\Support\GermanContent;
 use App\Support\ReleaseSearchIndexSync;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\GuzzleException;
@@ -62,12 +63,12 @@ class MovieService
     /**
      * Language and edition tags. A title without a year ends at the first of these or of the source tags.
      */
-    private const EDITION_TAG_PATTERN = '(?:German|Deutsch|MULTi|FRENCH|TRUEFRENCH|iTA|SUBBED|DUBBED|UNCUT|UNRATED|EXTENDED|REMASTERED|RESTORED|COMPLETE|REPACK|PROPER|iNTERNAL|LiMiTED|Doku|DOCU|HDR(?:10\+?)?|DoVi|10bit|HSBS|AmazonHD)';
+    private const EDITION_TAG_PATTERN = '(?:German|Deutsch|GER|DEU|MULTi|FRENCH|TRUEFRENCH|iTA|SUBBED|DUBBED|UNCUT|UNRATED|EXTENDED|REMASTERED|RESTORED|COMPLETE|REPACK|PROPER|iNTERNAL|LiMiTED|Doku|DOCU|HDR(?:10\+?)?|DoVi|10bit|HSBS|AmazonHD)';
 
     /**
      * Tags removed from the end of a parsed title ("Armand German" → "Armand").
      */
-    private const TRAILING_TAG_PATTERN = '(?:German|Deutsch|DL|MULTi|FRENCH|TRUEFRENCH|iTA|ENG|SUBBED|DUBBED|Line[ ]Dubbed|UNCUT|UNRATED|EXTENDED|REMASTERED|RESTORED|THEATRICAL|IMAX|OPEN[ ]MATTE|DC|Directors[ ]Cut|COMPLETE|REPACK|PROPER|iNTERNAL|LiMiTED|Doku|DOCU|DUAL|3D|PAL|NTSC)';
+    private const TRAILING_TAG_PATTERN = '(?:German|Deutsch|GER|DEU|DL|MULTi|FRENCH|TRUEFRENCH|iTA|ENG|SUBBED|DUBBED|Line[ ]Dubbed|UNCUT|UNRATED|EXTENDED|REMASTERED|RESTORED|THEATRICAL|IMAX|OPEN[ ]MATTE|DC|Directors[ ]Cut|COMPLETE|REPACK|PROPER|iNTERNAL|LiMiTED|Doku|DOCU|DUAL|3D|PAL|NTSC)';
 
     protected string $currentTitle = '';
 
@@ -567,6 +568,10 @@ class MovieService
         $mov['year'] = $this->setVariables($imdb['year'] ?? '', $tmdb['year'] ?? '', $trakt['year'] ?? '', $omdb['year'] ?? '', $tvdb['year'] ?? '');
         $mov['genre'] = $this->setVariables($imdb['genre'] ?? '', $tmdb['genre'] ?? '', $trakt['genres'] ?? '', $omdb['genre'] ?? '', $tvdb['genre'] ?? '');
 
+        foreach (['title', 'plot', 'tagline'] as $field) {
+            $mov[$field] = $tmdb['german'][$field] ?? $tvdb['german'][$field] ?? $mov[$field];
+        }
+
         if (! empty($imdb['type'])) {
             $mov['type'] = $imdb['type'];
         }
@@ -704,7 +709,7 @@ class MovieService
      */
     private function fetchTmdbMovieData(string $lookupId): array|false
     {
-        $cacheKey = 'tmdb_movie_v2_'.$lookupId;
+        $cacheKey = 'tmdb_movie_de_v1_'.$lookupId;
         $cached = Cache::get($cacheKey);
         if (is_array($cached) || $cached === false) {
             return $cached;
@@ -732,9 +737,9 @@ class MovieService
         $expiresAt = now()->addDays(7);
 
         Cache::put($cacheKey, $movie, $expiresAt);
-        Cache::put('tmdb_movie_v2_'.$movie['tmdbid'], $movie, $expiresAt);
+        Cache::put('tmdb_movie_de_v1_'.$movie['tmdbid'], $movie, $expiresAt);
         if ($movie['imdbid'] !== '') {
-            Cache::put('tmdb_movie_v2_tt'.$movie['imdbid'], $movie, $expiresAt);
+            Cache::put('tmdb_movie_de_v1_tt'.$movie['imdbid'], $movie, $expiresAt);
         }
 
         return $movie;
@@ -755,13 +760,23 @@ class MovieService
                 $knownTitles[] = (string) ($alternative['title'] ?? '');
             }
         }
+        $german = [];
         foreach (TmdbClient::getArray(TmdbClient::getArray($tmdbLookup, 'translations'), 'translations') as $translation) {
             if (is_array($translation) && is_array($translation['data'] ?? null)) {
                 $knownTitles[] = (string) ($translation['data']['title'] ?? '');
+                if (($translation['iso_639_1'] ?? '') === 'de') {
+                    foreach (['title' => 'title', 'overview' => 'plot', 'tagline' => 'tagline'] as $source => $field) {
+                        $value = trim(TmdbClient::getString($translation['data'], $source));
+                        if ($value !== '' && (! isset($german[$field]) || ($translation['iso_3166_1'] ?? '') === 'DE')) {
+                            $german[$field] = $value;
+                        }
+                    }
+                }
             }
         }
 
         $ret = [
+            'german' => $german,
             'title' => $title,
             'known_titles' => array_values(array_unique(array_filter($knownTitles, static fn (string $known): bool => $known !== ''))),
             'tmdbid' => TmdbClient::getInt($tmdbLookup, 'id'),
@@ -1075,7 +1090,7 @@ class MovieService
             return false;
         }
 
-        $cacheKey = 'tvdb_movie_v1_'.$imdbId;
+        $cacheKey = 'tvdb_movie_de_v1_'.$imdbId;
         $movieData = Cache::get($cacheKey);
         if (! is_array($movieData) && $movieData !== false) {
             try {
@@ -1107,10 +1122,10 @@ class MovieService
     }
 
     /**
-     * English texts where TVDB has them, otherwise those of the movie's own language.
+     * Prefer German TVDB texts, then English and the original language.
      *
      * @param  array<string, mixed>  $record  TVDB extended movie record with translations
-     * @return array{tvdbid: int, title: string, known_titles: list<string>, plot: string, tagline: string, year: string, genre: list<string>, cover: string, trailer: string}
+     * @return array{german: array<string, string>, tvdbid: int, title: string, known_titles: list<string>, plot: string, tagline: string, year: string, genre: list<string>, cover: string, trailer: string}
      */
     private function mapTvdbMovie(array $record): array
     {
@@ -1119,18 +1134,20 @@ class MovieService
         $overviews = array_filter((array) ($translations['overviewTranslations'] ?? []), 'is_array');
         $trailers = array_filter((array) ($record['trailers'] ?? []), 'is_array');
 
-        $preferred = static function (array $rows, string $field): string {
-            $ranked = [...array_filter($rows, static fn (array $row): bool => ($row['language'] ?? '') === 'eng'),
-                ...array_filter($rows, static fn (array $row): bool => ! empty($row['isPrimary'])),
-            ];
-            foreach ($ranked as $row) {
-                if (is_string($row[$field] ?? null) && $row[$field] !== '') {
-                    return $row[$field];
-                }
+        $localized = [
+            'title' => GermanContent::translations($names, 'name'),
+            'plot' => GermanContent::translations($overviews, 'overview'),
+            'tagline' => GermanContent::translations($names, 'tagline'),
+            'trailer' => GermanContent::translations($trailers, 'url'),
+        ];
+        $preferred = [];
+        $german = [];
+        foreach ($localized as $field => $texts) {
+            $preferred[$field] = $texts['deu'] ?? $texts['eng'] ?? $texts['primary'] ?? '';
+            if (isset($texts['deu'])) {
+                $german[$field] = $texts['deu'];
             }
-
-            return '';
-        };
+        }
 
         $name = is_string($record['name'] ?? null) ? $record['name'] : '';
         $knownTitles = [$name, ...array_column($names, 'name'), ...array_column(array_filter((array) ($record['aliases'] ?? []), 'is_array'), 'name')];
@@ -1138,14 +1155,15 @@ class MovieService
 
         return [
             'tvdbid' => (int) ($record['id'] ?? 0),
-            'title' => $preferred($names, 'name') ?: $name,
+            'title' => $preferred['title'] ?: $name,
             'known_titles' => array_values(array_unique(array_filter($knownTitles, static fn (mixed $known): bool => is_string($known) && $known !== ''))),
-            'plot' => $preferred($overviews, 'overview'),
-            'tagline' => $preferred($names, 'tagline'),
+            'plot' => $preferred['plot'],
+            'tagline' => $preferred['tagline'],
             'year' => is_scalar($record['year'] ?? null) ? (string) $record['year'] : '',
             'genre' => array_values(array_filter(array_column(array_filter((array) ($record['genres'] ?? []), 'is_array'), 'name'), 'is_string')),
             'cover' => str_starts_with($image, 'http') ? $image : '',
-            'trailer' => $preferred($trailers, 'url') ?: (string) (array_column($trailers, 'url')[0] ?? ''),
+            'trailer' => $preferred['trailer'] ?: (string) (array_column($trailers, 'url')[0] ?? ''),
+            'german' => $german,
         ];
     }
 
@@ -2167,7 +2185,7 @@ class MovieService
             $this->currentParsedImdbId = strtolower($imdbHit[1]);
         }
 
-        $this->currentIsGerman = (bool) preg_match('/(?<!\S)(?:German|Deutsch)(?!\S)/i', $releaseName);
+        $this->currentIsGerman = GermanContent::matches($releaseName);
 
         // TV episodes filed under movies ("Das Strafgericht S2025E975") never match a movie.
         if ($this->currentParsedImdbId === '' && preg_match('/(?<!\S)S\d{1,4} ?E\d{1,4}(?!\S)/i', $releaseName)) {

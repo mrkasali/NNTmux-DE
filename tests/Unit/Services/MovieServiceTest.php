@@ -1080,11 +1080,11 @@ class MovieServiceTest extends ImdbScraperTestCase
         $this->assertSame('0068646', Release::query()->whereKey(1)->value('imdbid'));
         $this->assertSame('TVDB', $service->service);
         $movie = MovieInfo::query()->where('imdbid', '0068646')->firstOrFail();
-        $this->assertSame('The Godfather', $movie->title);
+        $this->assertSame('Der Pate', $movie->title);
         $this->assertSame('1972', $movie->year);
         $this->assertSame('Crime, Drama', $movie->genre);
         $this->assertSame('An offer you can\'t refuse.', $movie->tagline);
-        $this->assertStringStartsWith('Don Corleone, the ageing patriarch', $movie->plot);
+        $this->assertStringStartsWith('Ein abschreckendes Portrait', $movie->plot);
         $this->assertSame('https://www.youtube.com/embed/1x0GpEZnwa8', $movie->trailer);
         Http::assertSent(static fn (Request $request): bool => str_contains($request->url(), '/v4/search?')
             && $request['query'] === 'Der Pate' && $request['type'] === 'movie' && (int) $request['year'] === 1972);

@@ -7,6 +7,7 @@ namespace App\Services\Categorization\Categorizers;
 use App\Models\Category;
 use App\Services\Categorization\CategorizationResult;
 use App\Services\Categorization\ReleaseContext;
+use App\Support\GermanContent;
 
 /**
  * Categorizer for Book content (Comics, Technical, Magazines, eBooks)
@@ -232,6 +233,10 @@ class BookCategorizer extends AbstractCategorizer
 
     protected function checkForeign(string $name, bool $categorizeForeign): bool
     {
+        if (GermanContent::matches($name)) {
+            return false;
+        }
+
         if (! $categorizeForeign) {
             return false;
         }
@@ -242,7 +247,7 @@ class BookCategorizer extends AbstractCategorizer
             'spanish|spanisch|swedish|thai|turkish|ukrainian|vietnamese';
 
         // Common language codes and abbreviations
-        $langCodes = 'ar|bg|cn|cs|cz|da|de|dk|el|es|et|fi|fr|ger|gr|heb|hr|hu|hun|is|it|ita|jp|kr|ko|lt|lv|'.
+        $langCodes = 'ar|bg|cn|cs|cz|da|dk|el|es|et|fi|fr|ger|gr|heb|hr|hu|hun|is|it|ita|jp|kr|ko|lt|lv|'.
             'mk|nl|no|pl|pt|ro|rs|ru|se|sk|sl|sr|sv|th|tr|ua|vi|zh';
 
         return (bool) preg_match('/(?:^|[\s._-])(?:'.$fullLanguages.'|'.$langCodes.')(?:$|[\s._-])/i', $name);

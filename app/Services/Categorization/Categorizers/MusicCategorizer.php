@@ -7,6 +7,7 @@ namespace App\Services\Categorization\Categorizers;
 use App\Models\Category;
 use App\Services\Categorization\CategorizationResult;
 use App\Services\Categorization\ReleaseContext;
+use App\Support\GermanContent;
 
 /**
  * Categorizer for Music content (MP3, Lossless, Video, Audiobook, Podcast).
@@ -18,7 +19,7 @@ class MusicCategorizer extends AbstractCategorizer
     // Language patterns for foreign music
     protected const FOREIGN_LANGUAGES = 'arabic|brazilian|bulgarian|cantonese|chinese|croatian|czech|danish|deutsch|dutch|estonian|finnish|flemish|french|german|greek|hebrew|hungarian|icelandic|indian|iranian|italian|japanese|korean|latin|latvian|lithuanian|macedonian|mandarin|nordic|norwegian|persian|polish|portuguese|romanian|russian|serbian|slovenian|spanish|spanisch|swedish|thai|turkish|ukrainian|vietnamese';
 
-    protected const LANGUAGE_CODES = 'ar|bg|bl|cs|cz|da|de|dk|el|es|et|fi|fr|ger|gr|heb|hr|hu|hun|is|it|ita|jp|jap|ko|kor|lt|lv|mk|nl|no|pl|pt|ro|rs|ru|se|sk|sl|sr|sv|th|tr|ua|vi|zh';
+    protected const LANGUAGE_CODES = 'ar|bg|bl|cs|cz|da|dk|el|es|et|fi|fr|ger|gr|heb|hr|hu|hun|is|it|ita|jp|jap|ko|kor|lt|lv|mk|nl|no|pl|pt|ro|rs|ru|se|sk|sl|sr|sv|th|tr|ua|vi|zh';
 
     // Music/Audio usenet groups
     protected const AUDIO_GROUPS = [
@@ -194,11 +195,19 @@ class MusicCategorizer extends AbstractCategorizer
 
     protected function checkForeign(string $name): bool
     {
+        if (GermanContent::matches($name)) {
+            return false;
+        }
+
         return (bool) preg_match('/(?:^|[\s\.\-_])(?:'.self::FOREIGN_LANGUAGES.'|'.self::LANGUAGE_CODES.')(?:$|[\s\.\-_])/i', $name);
     }
 
     protected function checkAudiobook(string $name): ?CategorizationResult
     {
+        if (preg_match('/(?<![\pL\pN])h(?:\x{f6}|oe)r[ ._-]?(?:buch|b(?:\x{fc}|ue)cher|spiele?)(?![\pL\pN])/iu', $name)) {
+            return $this->matched(Category::MUSIC_AUDIOBOOK, 0.95, 'german_audiobook');
+        }
+
         // Explicit audiobook indicators
         if (preg_match('/(?:^|[^a-zA-Z0-9])(?:Audiobook|Audio\s*Book|Talking\s*Book|ABEE|Audible)/i', $name)) {
             if (preg_match('/\b(?:Unabridged|Abridged|Narrated|Narrator|MP3|M4A|M4B|AAC|Read\s+By|Tantor|Blackstone|Brilliance|GraphicAudio|Penguin|Audible)\b/i', $name) ||
