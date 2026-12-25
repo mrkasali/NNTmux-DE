@@ -106,6 +106,7 @@ final class BinaryHandler
      */
     public function getOrCreateBinaries(array $records, int $groupId): array
     {
+        $strict = (bool) config('nntmux.german_video_only');
         $resolved = [];
         $pending = [];
         $indexesByArticleKey = [];
@@ -116,7 +117,7 @@ final class BinaryHandler
             $hash = $this->identityHash($header, $fileNumber);
             $articleKey = $this->binaryLookupKey($hash, $collectionId);
 
-            if (isset($this->articles[$articleKey])) {
+            if (! $strict && isset($this->articles[$articleKey])) {
                 $binaryId = $this->articles[$articleKey]['BinaryID'];
                 $resolved[$index] = $binaryId;
 
@@ -125,7 +126,13 @@ final class BinaryHandler
 
             $indexesByArticleKey[$articleKey][] = $index;
             if (isset($pending[$articleKey])) {
-                $pending[$articleKey]['totalparts'] = max($pending[$articleKey]['totalparts'], (int) $header['matches'][3]);
+                $current = $pending[$articleKey]['totalparts'];
+                $incoming = (int) $header['matches'][3];
+                if ($strict && $current !== $incoming) {
+                    $pending[$articleKey]['conflict'] = true;
+                } else {
+                    $pending[$articleKey]['totalparts'] = max($current, $incoming);
+                }
 
                 continue;
             }
@@ -144,7 +151,7 @@ final class BinaryHandler
         }
 
         try {
-            $result = $this->bulkInsertAndResolve($pending);
+            $result = $this->bulkInsertAndResolve($pending, $strict);
             $idsByKey = $result['ids'];
             foreach ($pending as $articleKey => $row) {
                 $lookupKey = $this->binaryLookupKey($row['hash'], (int) $row['collections_id']);
@@ -159,6 +166,9 @@ final class BinaryHandler
                 ];
 
                 foreach ($indexesByArticleKey[$articleKey] ?? [] as $index) {
+                    if ($strict && (int) $records[$index]['header']['matches'][3] !== $result['totals'][$lookupKey]) {
+                        continue;
+                    }
                     $resolved[$index] = $binaryId;
                 }
             }
@@ -174,9 +184,9 @@ final class BinaryHandler
 
     /**
      * @param  array<string, array<string, mixed>>  $rowsByArticleKey
-     * @return array{ids: array<string, int>, existing: array<string, true>}
+     * @return array{ids: array<string, int>, existing: array<string, true>, totals: array<string, int>}
      */
-    private function bulkInsertAndResolve(array $rowsByArticleKey): array
+    private function bulkInsertAndResolve(array $rowsByArticleKey, bool $strict): array
     {
         $lookupRows = array_values($rowsByArticleKey);
 
@@ -184,10 +194,12 @@ final class BinaryHandler
         // totalparts.
         $existing = $this->selectExistingBinaries($lookupRows);
         $idsByKey = [];
+        $totals = [];
         $existingKeys = [];
         foreach ($existing as $key => $row) {
             $idsByKey[$key] = $row['id'];
             $existingKeys[$key] = true;
+            $totals[$key] = $row['totalparts'];
         }
 
         // Only insert rows the prefetch did not find: ON DUPLICATE KEY on a
@@ -197,11 +209,14 @@ final class BinaryHandler
         foreach ($lookupRows as $row) {
             $key = $this->binaryLookupKey((string) $row['hash'], (int) $row['collections_id']);
             if (! isset($existing[$key])) {
-                $rowsToInsert[] = $row;
+                // Without a stored total, neither conflicting header is authoritative.
+                if (empty($row['conflict'])) {
+                    $rowsToInsert[] = $row;
+                }
 
                 continue;
             }
-            if ((int) $row['totalparts'] > $existing[$key]['totalparts']) {
+            if (! $strict && (int) $row['totalparts'] > $existing[$key]['totalparts']) {
                 $totalPartsBumps[(int) $row['totalparts']][] = $existing[$key]['id'];
             }
         }
@@ -219,7 +234,7 @@ final class BinaryHandler
                 $this->bulkInsertBinariesSqlite($rowsToInsert);
             } else {
                 // MariaDB hands the ids back with the insert itself.
-                $returnedIds = $this->bulkInsertBinariesMysql($rowsToInsert);
+                $returnedIds = $this->bulkInsertBinariesMysql($rowsToInsert, $strict);
             }
             $idsByKey = $returnedIds + $idsByKey;
 
@@ -230,6 +245,7 @@ final class BinaryHandler
             ));
             foreach ($this->selectExistingBinaries($unresolved) as $key => $row) {
                 $idsByKey[$key] = $row['id'];
+                $totals[$key] = $row['totalparts'];
             }
         }
 
@@ -241,7 +257,7 @@ final class BinaryHandler
             }
         }
 
-        return ['ids' => $idsByKey, 'existing' => $existingKeys];
+        return ['ids' => $idsByKey, 'existing' => $existingKeys, 'totals' => $totals];
     }
 
     /**
@@ -304,9 +320,10 @@ final class BinaryHandler
      * @param  list<array<string, mixed>>  $rows
      * @return array<string, int> Ids keyed by binaryLookupKey(hash, collectionId), when the server returns them with the insert
      */
-    private function bulkInsertBinariesMysql(array $rows): array
+    private function bulkInsertBinariesMysql(array $rows, bool $strict): array
     {
-        $returning = RawSql::supportsInsertReturning();
+        // In strict mode re-read the winning total even on a concurrent insert.
+        $returning = ! $strict && RawSql::supportsInsertReturning();
         $idsByKey = [];
 
         foreach (array_chunk($rows, $this->sqlChunkSize) as $chunk) {
@@ -326,7 +343,8 @@ final class BinaryHandler
 
             $sql = 'INSERT INTO binaries (binaryhash, name, collections_id, totalparts, currentparts, filenumber, partsize) VALUES '
                 .implode(',', $placeholders)
-                .' ON DUPLICATE KEY UPDATE totalparts = GREATEST(totalparts, VALUES(totalparts)), id = LAST_INSERT_ID(id)';
+                .($strict ? ' ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)'
+                    : ' ON DUPLICATE KEY UPDATE totalparts = GREATEST(totalparts, VALUES(totalparts)), id = LAST_INSERT_ID(id)');
 
             if (! $returning) {
                 DB::statement($sql, $bindings);

@@ -2,12 +2,35 @@
 
 namespace Tests\Feature;
 
+use App\Services\Binaries\BinaryHandler;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\TestBinariesHarness;
 use Tests\TestCase;
 
 class BinariesStoreHeadersTest extends TestCase
 {
+    public function test_strict_ingest_refuses_conflicting_segment_totals(): void
+    {
+        config(['nntmux.german_video_only' => true]);
+        $handler = new BinaryHandler;
+        $record = static fn (int $part, int $total): array => [
+            'collection_id' => 1,
+            'file_number' => 2,
+            'header' => ['matches' => ['', 'Film yEnc', (string) $part, (string) $total]],
+        ];
+        $mixed = [$record(1, 8), $record(2, 9)];
+        $this->assertSame([], $handler->getOrCreateBinaries($mixed, 1));
+        $this->assertSame(0, DB::table('binaries')->count());
+
+        $id = $handler->getOrCreateBinaries([$record(3, 8)], 1)[0];
+        $this->assertGreaterThan(0, $id);
+        $this->assertSame([0 => $id], $handler->getOrCreateBinaries($mixed, 1));
+        $handler->reset();
+        $this->assertSame([1 => $id], $handler->getOrCreateBinaries(array_reverse($mixed), 1));
+        $this->assertSame(8, (int) DB::table('binaries')->value('totalparts'));
+        $this->assertNull($handler->getLastException());
+    }
+
     protected function setUp(): void
     {
         parent::setUp();

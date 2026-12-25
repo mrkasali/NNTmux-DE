@@ -71,19 +71,11 @@ final class HeaderParser
                 $headersRepaired[] = $header['Number'];
             }
 
-            // Parse subject to get base name and part/total like "(12/45)"
-            // A parenthesized file counter can precede the filename. Never split
-            // there when the subject supplies an explicit yEnc segment counter.
-            if (! preg_match('/^\s*(?!Usenet Index Post)(.+?\byEnc)\s+\((\d+)\/(\d+)\)/i', $header['Subject'], $matches)
-                && ! preg_match('/^\s*(?!Usenet Index Post)(.+?)\s+\((\d+)\/(\d+)\)/', $header['Subject'], $matches)) {
+            $matches = SegmentSubject::parse($header['Subject'] ?? '');
+            if ($matches === null) {
                 $this->notYEnc++;
 
                 continue;
-            }
-
-            // Normalize to include yEnc if missing
-            if (stripos($header['Subject'], 'yEnc') === false) {
-                $matches[1] .= ' yEnc';
             }
 
             $header['matches'] = $matches;
