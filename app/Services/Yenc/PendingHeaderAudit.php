@@ -22,7 +22,7 @@ final class PendingHeaderAudit
     public function __construct(private HeaderParser $parser) {}
 
     /** Counts observations per anchor. Overlapping windows can see the same header. */
-    public function inspect(int $n, array $map, array $slots, array $local, string $group, int $width): array
+    public function inspect(int $n, array $map, array $slots, array $local, string $group, int $width, ?GroupMetadataIndex $index = null): array
     {
         $this->stats['windows']++;
         $this->stats['overview_gaps'] += $width - count($map);
@@ -83,9 +83,12 @@ final class PendingHeaderAudit
             $this->stats['unknown_time'] += (int) ($delta === PHP_INT_MAX);
             $this->stats['near_8'] += (int) ($distance <= 8);
             $this->pairs[] = [$id, $mid, $accepted, $occupied, (int) $ref[2], $total];
+            if ($index && $index->known($mid)) {
+                continue;
+            }
             if ($match || (! $accepted && ($same || $delta <= 60 || $distance <= 8))) {
                 $rank[$number] = ($match ? 10000 : 0) + ($same ? 1000 : 0)
-                    + ($delta <= 60 ? 100 - $delta : 0) + 33 - $distance;
+                    + ($delta <= 60 ? 100 - $delta : 0) + $width - $distance;
             }
         }
         arsort($rank, SORT_NUMERIC);

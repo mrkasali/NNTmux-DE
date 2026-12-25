@@ -9,6 +9,7 @@ use App\Services\Binaries\HeaderParser;
 use App\Services\Yenc\PendingHeaderAudit;
 use App\Services\NNTP\NNTPService;
 use App\Services\Yenc\ArticlePool;
+use App\Services\Yenc\StorageTrace;
 use App\Services\Yenc\GroupMetadataIndex;
 use App\Services\Yenc\SkippedSegmentProbe;
 use App\Services\YencService;
@@ -18,7 +19,7 @@ use PDO;
 
 final class YencGroupIndexCommand extends Command
 {
-    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=2048} {--worker}';
+    protected $signature = 'nntmux:yenc-index {--limit=512} {--mib=512} {--report} {--audit} {--workers=1} {--daily-mib=0} {--trace} {--headers-only} {--worker}';
 
     protected $description = 'Build a resumable metadata-only u4e index and compare against pending files';
 
@@ -28,8 +29,13 @@ final class YencGroupIndexCommand extends Command
         $mib = filter_var($this->option('mib'), FILTER_VALIDATE_INT);
         $width = filter_var($this->option('workers'), FILTER_VALIDATE_INT);
         $daily = filter_var($this->option('daily-mib'), FILTER_VALIDATE_INT);
-        if ($width < 1 || $width > 4 || $daily < 4 || $daily > 65536) {
-            $this->error('Workers 1..4, daily MiB 4..65536.');
+        if ($this->option('headers-only') && ! $this->option('trace')) {
+            $this->error('Use --headers-only with --trace.');
+
+            return self::FAILURE;
+        }
+        if ($width < 1 || $width > 4 || $daily === false || ($daily !== 0 && $daily < 4) || $daily > 65536) {
+            $this->error('Workers 1..4, daily MiB 0 or 4..65536.');
 
             return self::FAILURE;
         }
@@ -61,9 +67,9 @@ final class YencGroupIndexCommand extends Command
         try {
             $index = new GroupMetadataIndex(new PDO('sqlite:'.$path), $decoder);
             $this->line("u4e Filter=strikt Bereich=$group->first_record..$group->last_record");
-            $remaining = $daily * 1048576 - $index->usedToday();
+            $remaining = $daily === 0 ? $mib * 1048576 : $daily * 1048576 - $index->usedToday();
             $ok = true;
-            if (! $this->option('report') && ($remaining > 0 || $this->option('audit'))) {
+            if (! $this->option('report') && ($remaining > 0 || $this->option('audit') || $this->option('trace'))) {
                 $index->pending($this->pendingQuery($group)->select(['p.messageid', 'p.binaries_id', 'p.partnumber', 'b.totalparts', 'p.number', 'b.currentparts'])->cursor());
                 $ok = $this->scan($group, $index, $limit, max(0, min($remaining, $mib * 1048576)), $width);
             }
@@ -151,7 +157,8 @@ final class YencGroupIndexCommand extends Command
         $stats += ['near_targets' => 0, 'name_targets' => 0, 'pending_targets' => 0, 'workers' => $width];
         $bytes = $errors = $charged = 0;
         $progress = 25;
-        $audit = $this->option('audit') ? new PendingHeaderAudit(new HeaderParser) : null;
+        $trace = $this->option('trace') ? new StorageTrace(new HeaderParser) : null;
+        $audit = ($trace || $this->option('audit')) ? new PendingHeaderAudit(new HeaderParser) : null;
         try {
             $info = $client->selectGroup($group->name);
             if (! is_array($info) || ! isset($info['first'], $info['last'])) {
@@ -166,6 +173,24 @@ final class YencGroupIndexCommand extends Command
 
                 return false;
             }
+            if ($trace) {
+                $this->line('Gruppe '.json_encode($trace->overview($client, $index, $group->name, $first, $last)));
+                $replay = $index->replayAnchors($first, $last);
+                foreach ($replay as $prior) {
+                    $low = max($first, $prior['num'] - 32);
+                    $top = min($last, $prior['num'] + 32);
+                    $rows = $client->getXOVER("$low-$top");
+                    if (! is_array($rows)) {
+                        $this->error('Replay XOVER failed.');
+
+                        return false;
+                    }
+                    $existing = DB::table('parts')->whereBetween('number', [$low, $top])->pluck('messageid')
+                        ->mapWithKeys(static fn ($id) => [trim($id, '<> ') => true])->all();
+                    $trace->observe($rows, $existing, $group->name);
+                }
+                $this->line('Speicher '.json_encode(['replay_windows' => count($replay)] + $trace->report((int) $group->id)));
+            }
             $anchor = (int) $this->pendingQuery($group)->whereBetween('p.number', [$first, $last])->max('p.number');
             $high = min($last, $index->cursor($anchor ? min($last, $anchor + 128) : $last));
             if ($high < $first) {
@@ -175,12 +200,17 @@ final class YencGroupIndexCommand extends Command
                 $targets = [];
                 $local = [];
                 $ranking = [];
-                $weight = 32;
-                foreach ($index->anchors($first, $last) as $anchorRow) {
+                $weight = 64;
+                $anchors = $trace ? $index->almostComplete($first, $last) : $index->anchors($first, $last);
+                if ($trace) {
+                    $this->line('Einzelluecken '.count(array_unique(array_column($anchors, 'binary_id'))));
+                }
+                $seenOwners = [];
+                foreach ($anchors as $anchorRow) {
                     $center = (int) $anchorRow['num'];
                     $owner = (int) $anchorRow['binary_id'];
-                    $low = max($first, $center - 32);
-                    $top = min($last, $center + 32);
+                    $low = max($first, $center - ($trace ? 128 : 32));
+                    $top = min($last, $center + ($trace ? 128 : 32));
                     $rows = $client->getXOVER("$low-$top");
                     if (! is_array($rows)) {
                         $this->error('XOVER failed during targeted audit.');
@@ -196,15 +226,33 @@ final class YencGroupIndexCommand extends Command
                     }
                     $local += DB::table('parts')->whereBetween('number', [$low, $top])->pluck('messageid')
                         ->mapWithKeys(static fn ($id) => [trim($id, '<> ') => true])->all();
-                    $scores = $audit->inspect($center, $windowRows, $index->slots($owner), $local, $group->name, $top - $low + 1);
+                    $scores = $audit->inspect($center, $windowRows, $index->slots($owner), $local, $group->name, $top - $low + 1, $trace ? $index : null);
+                    if ($trace && $scores && ! isset($seenOwners[$owner])) {
+                        $seenOwners[$owner] = true;
+                        // Verify every known slot too, otherwise a complete CRC is impossible.
+                        $parts = DB::table('parts')->where('binaries_id', $owner)
+                            ->select(['number', 'messageid', 'size'])->cursor();
+                        foreach ($parts as $part) {
+                            $number = (int) $part->number;
+                            if ($number < $first || $number > $last || isset($targets[$number])) {
+                                continue;
+                            }
+                            $targets[$number] = ['Message-ID' => $part->messageid, 'Bytes' => $part->size, 'Subject' => ''];
+                            $local[trim($part->messageid, '<> ')] = true;
+                            $ranking[$number] = $weight * 30000 - 29000;
+                        }
+                    }
                     $weight--;
                     foreach ($scores as $number => $score) {
                         $targets[$number] = $windowRows[$number];
                         $ranking[$number] = max($weight * 30000 + $score, $ranking[$number] ?? 0);
                     }
                 }
-                if (isset($owner)) {
+                if (! $trace && isset($owner)) {
                     $index->advanceAudit($owner);
+                }
+                if ($this->option('headers-only')) {
+                    return true;
                 }
                 arsort($ranking, SORT_NUMERIC);
                 $targets = array_replace($ranking, $targets);

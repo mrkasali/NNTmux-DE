@@ -4,6 +4,34 @@
 
 ## Betrieb
 
+### Speicherprüfung und Einzellücken
+
+`.\src\scripts\Yenc-U4E.ps1 -Trace` startet die Speicherprüfung.
+`-HeadersOnly` beschränkt sie auf Übersichten und lokale Daten. Artisan verwendet
+`--trace` und optional `--headers-only`. Die Diagnose legt keine Releases an.
+Das Tageslimit ist standardmäßig aus. Pro Lauf bleiben 512 MiB BODY-Ziel und
+512 Abrufversuche voreingestellt. Vier Läufe können zusammen ca. 2 GiB abrufen.
+
+Gruppe verteilt bis zu 16 Fenster mit je 512 Nummern über den Gruppenbereich
+und setzt sie beim nächsten Lauf fort. Die Muster vergleichen Betreffstruktur,
+Minutenintervall und Größenklasse von 64 KiB. Ähnliche Muster beweisen keine Zugehörigkeit.
+
+Speicher wiederholt bis zu 64 Fenster bis zur zuletzt geprüften Datei des alten
+Audits. Dieser Endpunkt bleibt ab dem ersten Aufruf fest. Bei verändertem Bestand
+kann die Auswahl abweichen. observations zählt Beobachtungen, unique unterschiedliche
+Message-IDs. invalid_part prüft die Speicherregeln, same_group und other_group
+suchen die ID über alle Nummern und Gruppen, repair_queue prüft die Reparaturtabelle.
+local_slot_hint vergleicht Betreff, Absender, Position und Sollzahl mit lokal
+vorhandenen Artikeln im untersuchten Bereich. repeated_slot_hint vergleicht die
+fehlenden IDs untereinander. Beide Hinweise können sich mit anderen Zählern
+überschneiden. unexplained bleibt ohne direkten Datenbanknachweis.
+
+Einzelluecken untersucht bis zu 32 Dateien mit exakt einer fehlenden Position,
+kleinste zuerst. Die Suche prüft bis zu 128 Nummern auf beiden Seiten der
+gespeicherten Nachbarsegmente und lädt auch die bekannten Teile zur CRC-Prüfung.
+one_gap_crc_verified zählt im Gesamtindex vollständig geprüfte Dateien mit genau
+einer lokal fehlenden Position. Der Zähler umfasst auch Teile mit Segmentzähler.
+
 ### Gezielte Prüfung
 
 `.\src\scripts\Yenc-U4E.ps1 -Audit` bzw. Artisan mit `--audit` untersucht pro Lauf
@@ -35,15 +63,15 @@ rejected_same_identity_gap bzw. accepted_same_identity_gap zeigen Übereinstimmu
 von Dateiname, Größe und Segmentanzahl für eine offene Position. Sie sind Hinweise.
 Erst verified_pending_files bestätigt eine vollständige Datei einschließlich CRC.
 Die Wiederholung mit aktuellen Regeln rekonstruiert keine historischen Logs.
-Das UTC-Budget gilt unverändert für BODY. XOVER bleibt separat.
+Das optionale UTC-Budget gilt für BODY. XOVER bleibt separat.
 
 Im Windows-Docker-Verzeichnis mit dem Fork unter `src` startet
-`.\src\scripts\Yenc-U4E.ps1 -Workers 2 -Passes 4 -MiB 512 -DailyMiB 2048`
+`.\src\scripts\Yenc-U4E.ps1 -Workers 2 -Passes 4 -MiB 512 -DailyMiB 0`
 bis zu vier aufeinanderfolgende Läufe. Der nächste Aufruf setzt den Index fort.
 Es gibt keinen dauerhaft laufenden Dienst. Mit `-ReportOnly` erfolgt ein lokaler Abgleich.
 Die Verbindungen zählen zusätzlich zum normalen Indexer. Bei knappen Anbieterlimits
 `-Workers 1` verwenden. Der direkte Artisan-Aufruf verwendet standardmäßig eine
-Verbindung und unterstützt `--workers=1` bis `--workers=4` sowie `--daily-mib=2048`.
+Verbindung und unterstützt `--workers=1` bis `--workers=4` sowie `--daily-mib=0`.
 
 Das Tagesbudget gilt für BODY-Abrufe dieses Index seit dem Update pro UTC-Tag.
 Die gemeldeten Größen werden vor jedem Parallelabruf reserviert, auch bei Fehlern.

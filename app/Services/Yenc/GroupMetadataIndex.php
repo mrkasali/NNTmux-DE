@@ -130,6 +130,51 @@ final class GroupMetadataIndex
         return $q->fetchAll(PDO::FETCH_ASSOC);
     }
 
+    public function replayAnchors(int $first, int $last): array
+    {
+        $this->db->exec('INSERT OR IGNORE INTO progress SELECT 3,next_num FROM progress WHERE id=2');
+        $q = $this->db->prepare('SELECT binary_id,MIN(num) AS num FROM pending
+            WHERE num BETWEEN ? AND ? AND binary_id <= COALESCE((SELECT next_num FROM progress WHERE id=3),0)
+            GROUP BY binary_id ORDER BY binary_id DESC LIMIT 64');
+        $q->execute([$first, $last]);
+
+        return $q->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    /** Choose stored neighbours on both sides of the only missing position. */
+    public function almostComplete(int $first, int $last): array
+    {
+        $owners = $this->db->query('SELECT binary_id,total FROM pending GROUP BY binary_id
+            HAVING COUNT(*)=total-1 AND COUNT(DISTINCT slot)=COUNT(*) AND MIN(slot)>0 AND MAX(slot)<=total
+            ORDER BY total,binary_id LIMIT 32');
+        $rows = [];
+        foreach ($owners as $file) {
+            $slots = array_column($this->slots($file['binary_id']), 'num', 'slot');
+            $gap = 1;
+            while (isset($slots[$gap])) {
+                $gap++;
+            }
+            foreach ([$gap - 1, $gap + 1] as $slot) {
+                $num = $slots[$slot] ?? 0;
+                if ($num >= $first && $num <= $last) {
+                    $rows[] = ['binary_id' => $file['binary_id'], 'num' => $num, 'gap' => $gap];
+                }
+            }
+        }
+
+        return $rows;
+    }
+
+    public function overviewOffset(): int
+    {
+        return (int) $this->db->query('SELECT next_num FROM progress WHERE id=4')->fetchColumn();
+    }
+
+    public function advanceOverview(int $offset): void
+    {
+        $this->db->prepare('INSERT OR REPLACE INTO progress VALUES(4,?)')->execute([$offset]);
+    }
+
     public function advanceAudit(int $owner): void
     {
         $this->db->prepare('INSERT OR REPLACE INTO progress VALUES(2,?)')->execute([$owner]);
@@ -242,7 +287,7 @@ final class GroupMetadataIndex
             'cached_articles' => (int) $this->db->query('SELECT COUNT(*) FROM segments')->fetchColumn(),
             'valid_parts' => 0, 'pending_parts' => 0, 'counterless_parts' => 0, 'conflicts' => 0,
             'pending_inconclusive' => 0, 'partial' => 0, 'coverage_only' => 0, 'verified_files' => 0, 'adjacent_hints' => 0,
-            'verified_pending_files' => 0, 'verified_counterless_slots' => 0];
+            'one_gap_crc_verified' => 0, 'verified_pending_files' => 0, 'verified_counterless_slots' => 0];
         $rows = $this->db->query('SELECT s.*,p.binary_id,p.slot AS stored_slot,p.total AS stored_total,
             (SELECT COUNT(*) FROM pending q WHERE q.binary_id=p.binary_id) AS owner_parts
             FROM segments s LEFT JOIN pending p ON p.mid=s.mid
@@ -272,7 +317,11 @@ final class GroupMetadataIndex
                 if ($file['owner'] !== null && $file['stored'] !== $file['expected']) {
                     // Some local slots have no verified match yet, or refer to another file.
                     $stats['pending_inconclusive']++;
-                } elseif ($file['owner'] !== null && $file['missing'] > 0) {
+                } elseif ($file['owner'] !== null) {
+                    $stats['one_gap_crc_verified'] += (int) ($file['expected'] + 1 === $file['total']);
+                    if ($file['missing'] === 0) {
+                        return;
+                    }
                     $stats['verified_pending_files']++;
                     $stats['verified_counterless_slots'] += $file['missing'];
                 }
