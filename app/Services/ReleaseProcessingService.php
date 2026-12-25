@@ -750,6 +750,13 @@ final class ReleaseProcessingService
             }
         }
 
+        if (config('nntmux.german_video_only')) {
+            $metrics = new \App\Support\VideoFilterStats;
+            foreach ($stats as $reason => $amount) {
+                $metrics->count('Vorfilter', $normalizedGroupId ?? 0, $reason, (int) $amount);
+            }
+            $metrics->flush();
+        }
         $this->outputCollectionDeleteStats($stats, $startTime);
     }
 

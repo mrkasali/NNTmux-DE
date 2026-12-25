@@ -22,6 +22,7 @@ use App\Services\Nzb\NzbService;
 use App\Services\Releases\ReleaseDuplicateFinder;
 use App\Support\Database\RawSql;
 use App\Support\GermanVideo;
+use App\Support\VideoFilterStats;
 use App\Support\SqlError;
 use App\Support\Utf8;
 use App\Traits\DetectsHashedNames;
@@ -78,6 +79,7 @@ class ReleaseCreationService
         $returnCount = 0;
         $duplicate = 0;
         $filtered = 0;
+        $metrics = config('nntmux.german_video_only') ? new VideoFilterStats : null;
 
         if ($echoCLI) {
             cli()->header('Process Releases -> Create releases from complete collections.');
@@ -121,6 +123,7 @@ class ReleaseCreationService
 
             // A sample-only NZBSPLIT upload is never wanted on its own and would carry the full release's name.
             if ($nzbSplit !== null && $nzbSplit->isSample && $dropNzbSplitSamples) {
+                $metrics?->count('Vorfilter', (int) $collection->groups_id, 'sample');
                 $this->collectionCleanupService->deleteCollectionsAndDescendants(
                     [(int) $collection->id],
                     'NZBSPLIT sample-only',
@@ -278,11 +281,11 @@ class ReleaseCreationService
                     $releaseData['passwordstatus'] = $passwordStatus;
                 }
 
-                if (config('nntmux.german_video_only') && ! GermanVideo::allows(
+                if ($metrics !== null && ($reason = GermanVideo::decision(
                     (int) $releaseData['categories_id'], $searchName, (string) $collection->subject,
                     (int) ($payload[$collection->id] ?? 0), (int) $collection->totalfiles,
                     (string) $collection->gname, (int) $passwordStatus
-                )) {
+                )) !== 'accepted') {
                     $claimed = DB::table('collections')->where('id', $collection->id)
                         ->whereNull('releases_id')->where('filecheck', CollectionFileCheckStatus::Sized->value)
                         ->update(['filecheck' => CollectionFileCheckStatus::Delete->value]);
@@ -291,6 +294,7 @@ class ReleaseCreationService
                             [(int) $collection->id], 'German video filter', $echoCLI
                         );
                         $filtered++;
+                        $metrics->count('Aufnahme', (int) $collection->groups_id, $reason);
                     }
 
                     continue;
@@ -314,6 +318,7 @@ class ReleaseCreationService
                     }
 
                     $returnCount++;
+                    $metrics?->count('Aufnahme', (int) $collection->groups_id, 'accepted');
                     if ($echoCLI) {
                         echo "Added $returnCount releases.\r";
                     }
@@ -339,9 +344,11 @@ class ReleaseCreationService
                 );
 
                 $duplicate++;
+                $metrics?->count('Aufnahme', (int) $collection->groups_id, 'duplicate');
             }
         }
 
+        $metrics?->flush();
         $totalTime = now()->diffInSeconds($startTime, true);
         if ($echoCLI) {
             cli()->primary(

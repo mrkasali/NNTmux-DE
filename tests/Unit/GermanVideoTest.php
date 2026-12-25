@@ -10,6 +10,24 @@ use PHPUnit\Framework\TestCase;
 
 final class GermanVideoTest extends TestCase
 {
+    public function test_decision_reports_the_first_failing_rule(): void
+    {
+        $film = 'Film.2025.German.1080p';
+        foreach ([
+            ['accepted', Category::MOVIE_HD, $film, 300_000_000],
+            ['hashed', Category::OTHER_HASHED, $film, 300_000_000],
+            ['film_size', Category::MOVIE_HD, $film, 299_999_999],
+            ['tv_size', Category::TV_HD, $film, 99_999_999],
+            ['episode', Category::TV_HD, $film, 100_000_000],
+            ['language', Category::MOVIE_HD, 'Film.2025.1080p', 300_000_000],
+            ['video', Category::MOVIE_HD, 'Film.2025.German', 300_000_000],
+            ['blocked', Category::MOVIE_HD, $film.'.XXX', 300_000_000],
+        ] as [$expected, $category, $title, $size]) {
+            self::assertSame($expected, GermanVideo::decision($category, $title, '', $size, 2));
+            self::assertSame($expected === 'accepted', GermanVideo::allows($category, $title, '', $size, 2));
+        }
+    }
+
     public function test_payload_limits_and_single_auxiliary_files(): void
     {
         $film = 'Film.2025.German.1080p';

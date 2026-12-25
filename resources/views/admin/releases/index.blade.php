@@ -3,6 +3,53 @@
 @section('content')
 <div x-data="adminReleaseList" class="space-y-6">
     <x-admin.page-header :title="$title" icon="fas fa-list" />
+    @if(config('nntmux.german_video_only'))
+        @php
+            $deDays = request()->integer('de_days') === 1 ? 1 : 7;
+            $deReport = \App\Support\VideoFilterStats::report($deDays);
+            $deNames = \App\Models\UsenetGroup::query()->whereIn('id', collect($deReport)->flatMap(fn ($groups) => array_keys($groups))->unique())->pluck('name', 'id');
+        @endphp
+        <x-admin.card>
+            <details @if(request()->has('de_days')) open @endif>
+                <summary class="cursor-pointer font-semibold">DE-Filterstatistik · {{ $deDays === 1 ? 'Heute' : 'Letzte 7 Tage' }} (UTC)</summary>
+                <div class="my-3 text-sm">
+                    <a class="underline" href="{{ request()->fullUrlWithQuery(['de_days' => 1]) }}">Heute</a> ·
+                    <a class="underline" href="{{ request()->fullUrlWithQuery(['de_days' => 7]) }}">7 Kalendertage</a>
+                    <p>Ereignisse seit Installation. Zurückstellungen können sich wiederholen. Die Nachkontrolle zählt nur abgeschlossene Löschungen.</p>
+                </div>
+                @if($deReport === null)
+                    <p>Statistik nicht verfügbar. Redis-Verbindung prüfen.</p>
+                @elseif(!$deReport)
+                    <p>Noch keine Ereignisse im gewählten Zeitraum.</p>
+                @else
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left text-sm">
+                            <thead><tr><th>Stufe</th><th>Gruppe</th><th>Ergebnis</th><th class="text-right">Anzahl</th><th class="text-right">Anteil je Stufe und Gruppe</th></tr></thead>
+                            <tbody>
+                            @foreach($deReport as $stage => $byGroup)
+                                @foreach($byGroup as $groupId => $counts)
+                                    @php
+                                        arsort($counts);
+                                        $deTotal = array_sum($counts);
+                                    @endphp
+                                    @foreach($counts as $label => $amount)
+                                        <tr class="border-t">
+                                            <td>{{ $stage }}</td>
+                                            <td>{{ $groupId ? ($deNames[$groupId] ?? '#'.$groupId) : 'Ohne Aufteilung' }}</td>
+                                            <td>{{ $label }}</td>
+                                            <td class="text-right">{{ number_format($amount, 0, ',', '.') }}</td>
+                                            <td class="text-right">{{ number_format(100 * $amount / max(1, $deTotal), 1, ',', '.') }} %</td>
+                                        </tr>
+                                    @endforeach
+                                @endforeach
+                            @endforeach
+                            </tbody>
+                        </table>
+                    </div>
+                @endif
+            </details>
+        </x-admin.card>
+    @endif
     <x-admin.card>
         <x-admin.filter-panel>
             <form method="GET" action="{{ route('admin.release-list') }}" class="flex flex-col sm:flex-row gap-2">

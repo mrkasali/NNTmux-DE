@@ -16,6 +16,7 @@ use App\Services\Configuration\ConfigurationProvider;
 use App\Services\ReleaseCleaningService;
 use App\Services\Releases\ReleaseDuplicateFinder;
 use App\Support\GermanVideo;
+use App\Support\VideoFilterStats;
 use App\Support\Utf8;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -391,6 +392,7 @@ class NzbImportService
             foreach ($file->groups->group as $group) {
                 $group = $this->normalizeGroupName($group);
                 if (config('nntmux.german_video_only') && GermanVideo::excludedGroup($group)) {
+                    VideoFilterStats::event('NZB', 0, 'group');
                     return NzbImportStatus::Blacklisted;
                 }
 
@@ -442,6 +444,7 @@ class NzbImportService
                         if ($coverage !== null) {
                             $number = (int) $segment->attributes()->number;
                             if ($number < 1 || isset($numbers[$number]) || trim((string) $segment) === '' || (int) $segment->attributes()->bytes < 1) {
+                                VideoFilterStats::event('NZB', 0, 'segments');
                                 return NzbImportStatus::Blacklisted;
                             }
                             $numbers[$number] = true;
@@ -453,6 +456,7 @@ class NzbImportService
                     $name = $msg['Subject'];
                     $expected = preg_match('~\byEnc\s+\(\d+/(\d+)\)~i', $name, $parts) ? (int) $parts[1] : count($numbers);
                     if (! $numbers || max(array_keys($numbers)) !== count($numbers)) {
+                        VideoFilterStats::event('NZB', 0, 'segments');
                         return NzbImportStatus::Blacklisted;
                     }
                     $coverage->add($name, 0, $expected, count($numbers));
@@ -480,6 +484,7 @@ class NzbImportService
         $this->blacklistService->updateBlacklistUsage($this->blacklistService->getAndClearIdsToUpdate());
 
         if ($coverage !== null && (! $coverage->eligible(0, 100) || $firstPayload === null)) {
+            VideoFilterStats::event('NZB', 0, $firstPayload === null ? 'auxiliary' : 'incomplete');
             return NzbImportStatus::Blacklisted;
         }
         $firstName = $firstPayload ?? $firstName;
@@ -644,10 +649,11 @@ class NzbImportService
             $categoryId = (int) $determinedCategory['categories_id'];
         }
 
-        if (config('nntmux.german_video_only') && ! GermanVideo::allows(
+        if (config('nntmux.german_video_only') && ($reason = GermanVideo::decision(
             (int) $categoryId, $escapedSearchName, (string) $escapedSubject, (int) ($nzbDetails['payloadSize'] ?? 0),
             (int) $nzbDetails['totalFiles'], (string) $nzbDetails['groupName']
-        )) {
+        )) !== 'accepted') {
+            VideoFilterStats::event('NZB', 0, $reason);
             return NzbImportStatus::Blacklisted;
         }
 
@@ -676,6 +682,9 @@ class NzbImportService
         }
 
         $this->relId = (int) $relID;
+        if (config('nntmux.german_video_only')) {
+            VideoFilterStats::event('NZB', 0, 'accepted');
+        }
 
         return NzbImportStatus::Inserted;
     }

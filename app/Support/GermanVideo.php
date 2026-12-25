@@ -25,7 +25,13 @@ final class GermanVideo
     /** @param array<string,mixed> $row */
     public static function acceptsDocument(array $row): bool
     {
-        return self::allows((int) ($row['categories_id'] ?? 0), (string) ($row['searchname'] ?? ''),
+        return self::documentDecision($row) === 'accepted';
+    }
+
+    /** @param array<string,mixed> $row */
+    public static function documentDecision(array $row): string
+    {
+        return self::decision((int) ($row['categories_id'] ?? 0), (string) ($row['searchname'] ?? ''),
             (string) ($row['name'] ?? ''), (int) ($row['size'] ?? 0), (int) ($row['totalpart'] ?? 0),
             (string) ($row['group_name'] ?? ''), (int) ($row['passwordstatus'] ?? 0),
             (string) ($row['media_audio_language'] ?? ''));
@@ -38,26 +44,41 @@ final class GermanVideo
 
     public static function allows(int $category, string $title, string $source, int $size, int $files, string $group = '', int $password = 0, string $audio = ''): bool
     {
-        if ($password > 0 || ! in_array($category, self::CATEGORIES, true) || self::excludedGroup($group)) {
-            return false;
+        return self::decision($category, $title, $source, $size, $files, $group, $password, $audio) === 'accepted';
+    }
+
+    public static function decision(int $category, string $title, string $source, int $size, int $files, string $group = '', int $password = 0, string $audio = ''): string
+    {
+        if ($password > 0) {
+            return 'password';
+        }
+        if (! in_array($category, self::CATEGORIES, true)) {
+            return $category === Category::OTHER_HASHED ? 'hashed' : 'category';
+        }
+        if (self::excludedGroup($group)) {
+            return 'group';
         }
 
         $minimum = $category < 3000 ? 300_000_000 : 100_000_000;
-        if ($size < $minimum || $files < 1 || ($files === 1 && (self::auxiliary($source) || self::auxiliary($title)))) {
-            return false;
+        if ($files < 1 || ($files === 1 && (self::auxiliary($source) || self::auxiliary($title)))) {
+            return 'auxiliary';
+        }
+        if ($size < $minimum) {
+            return $category < 3000 ? 'film_size' : 'tv_size';
         }
 
         $text = $title.' '.$source;
         if (preg_match('~(?<![\pL\pN])(?:xxx|porn\w*|adult|erotik|erotica|hentai|sex|hardcore|onlyfans|18plus|audiobook|hörbuch|hoerbuch|podcast|soundtrack|ost|musicvideo|musikvideo|audio[ ._-]*only|tonspur|subpack|subfix|untertitel\w*|sample|trailer|sports?|bundesliga|ufc|wwe|nba|nfl|formula[ ._-]?1)(?![\pL\pN])|\.(?:mp3|flac|m4a|m4b|wav|ogg|srt|idx|sub|epub|pdf|exe|apk)\b~iu', $text) !== 0) {
-            return false;
+            return 'blocked';
         }
 
         // Prefer track metadata when the track language is known.
         $audio = trim(preg_replace('~\b(?:und|unknown|undefined|zxx|n/a)\b~i', '', $audio) ?? '', " \t,;/");
         if ($audio !== '' && ! preg_match('~\b(?:de|ger|deu|german|deutsch)\b~i', $audio)) {
-            return false;
+            return 'audio';
         }
 
+        $reason = 'language';
         foreach ([$title, $source] as $name) {
             $name = preg_replace('~\balt\.binaries\.[\w.-]+|(?:subtitles?|subs?|ut|omu)[ ._:=\-]*(?:german|deutsch|deu|ger)\b~i', ' ', $name) ?? '';
             if ($audio === '' && (! GermanContent::matches($name) || preg_match('~(?:german|deu|ger|deutsch)[ ._-]*(?:sub(?:s|bed|titles?)?|ut|untertitel)|\b(?:omu|german[ ._-]*forced)\b~i', $name))) {
@@ -67,15 +88,19 @@ final class GermanVideo
                 && ! GermanContent::matches(substr($name, (int) stripos($name, 'german') + 6))) {
                 continue;
             }
+            if ($reason === 'language') {
+                $reason = 'video';
+            }
             if (! preg_match('~(?<![a-z0-9])(?:480[pi]|576[pi]|720[pi]|1080[pi]|2160[pi]|4k|uhd|[xh][ ._-]?26[45]|hevc|avc|xvid|divx|blu[ ._-]?ray|bd(?:rip|remux)|dvd(?:rip|scr|[59])?|web[ ._-]?(?:dl|rip)|hdtv|mkv|mp4|avi|m2ts)(?![a-z0-9])~i', $name)) {
                 continue;
             }
             if ($category < 3000 || in_array($category, [Category::TV_DOCU, Category::TV_ANIME], true)
                 || preg_match('~(?<![a-z0-9])(?:s\d{1,3}(?:[ ._-]?e\d{1,4})?|\d{1,2}x\d{1,3}|(?:staffel|season|episode|folge)[ ._-]*\d+|complete)(?![a-z])~i', $name)) {
-                return true;
+                return 'accepted';
             }
+            $reason = 'episode';
         }
 
-        return false;
+        return $reason;
     }
 }

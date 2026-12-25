@@ -126,8 +126,11 @@ final class CollectionCompletion
             $held[] = $previous;
         }
         if ($held !== []) {
-            DB::table('collections')->whereIn('id', $held)->where('filecheck', $status->value)
+            $affected = DB::table('collections')->whereIn('id', $held)->where('filecheck', $status->value)
                 ->update(['filecheck' => CollectionFileCheckStatus::PendingCompletion->value]);
+            if ($affected > 0 && config('nntmux.german_video_only')) {
+                \App\Support\VideoFilterStats::event('Vollständigkeit', 0, 'held', $affected);
+            }
         }
     }
 }

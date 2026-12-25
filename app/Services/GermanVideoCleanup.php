@@ -33,7 +33,8 @@ final class GermanVideoCleanup
         }
 
         foreach (ReleaseIndexProjection::query()->lazyById(250, 'r.id', 'id') as $row) {
-            if (GermanVideo::acceptsDocument((array) $row)) {
+            $reason = GermanVideo::documentDecision((array) $row);
+            if ($reason === 'accepted') {
                 $stats['keep']++;
 
                 continue;
@@ -58,6 +59,7 @@ final class GermanVideoCleanup
                 throw new RuntimeException('Removal incomplete for '.$row->id);
             }
             $stats['deleted']++;
+            \App\Support\VideoFilterStats::event('Nachkontrolle', (int) ($row->groups_id ?? 0), $reason);
         }
 
         return $stats;
