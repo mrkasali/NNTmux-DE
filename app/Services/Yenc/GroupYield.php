@@ -128,7 +128,7 @@ final class GroupYield
 
     /** Prefer free groups over a third simultaneous range. Limit competing
      * HDTV writers even when it is the only group with pending ranges. */
-    public static function nextRange(array $queue, array $owners, array $running): int|string|null
+    public static function nextRange(array $queue, array $owners, array $running, int $pool = 2): int|string|null
     {
         $active = [];
         foreach ($running as $id => $_) {
@@ -137,7 +137,7 @@ final class GroupYield
                 $active[$group] = ($active[$group] ?? 0) + 1;
             }
         }
-        $fallback = null;
+        $fallback = $hdtv = null;
         foreach ($queue as $id => $_) {
             $group = $owners[$id] ?? null;
             if ($group === null || ($active[$group] ?? 0) < 2) {
@@ -145,10 +145,12 @@ final class GroupYield
             }
             if ($group !== 'alt.binaries.hdtv.german') {
                 $fallback ??= $id;
+            } elseif ($active[$group] < min(4, intdiv($pool, 2))) {
+                $hdtv ??= $id;
             }
         }
 
-        return $fallback;
+        return $hdtv ?? $fallback;
     }
 
     /** Preserve job IDs and order within a group, but start each group's first

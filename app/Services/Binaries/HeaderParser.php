@@ -78,6 +78,7 @@ final class HeaderParser
                 continue;
             }
 
+            unset($header['_verifiedYencKey']);
             $header['matches'] = $matches;
 
             // Filter subject based on black/white list

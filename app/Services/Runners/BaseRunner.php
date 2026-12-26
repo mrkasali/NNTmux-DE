@@ -139,7 +139,7 @@ abstract class BaseRunner
                 }
                 while (! $this->isCancellationRequested() && count($running) < max(1, $maxProcesses) && $queue !== []) {
                     $key = $rangeOwners
-                        ? \App\Services\Yenc\GroupYield::nextRange($queue, $rangeOwners, $running)
+                        ? \App\Services\Yenc\GroupYield::nextRange($queue, $rangeOwners, $running, $maxProcesses)
                         : array_key_first($queue);
                     if ($key === null) {
                         break;

@@ -206,6 +206,9 @@ final class CollectionHandler
             $collMatch = $cleaned[$subject] ??= $this->collectionsCleaning->collectionsCleaner($subject, $groupName);
 
             $collectionKey = $collMatch['name'].$totalFiles;
+            if (isset($header['_verifiedYencKey'])) {
+                $collectionKey = "\0yenc:".$header['_verifiedYencKey'];
+            }
             $groupNames = $this->xrefService->extractGroupNames($header['Xref'] ?? '');
             if ($groupNames === []) {
                 $groupNames = [$groupName];

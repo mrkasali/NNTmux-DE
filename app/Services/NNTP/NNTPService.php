@@ -791,6 +791,16 @@ class NNTPService extends NntpClient
         return $raw ? $this->readRawBody() : $this->readBody();
     }
 
+    public function conflictBody(string $id): ?string
+    {
+        if (!preg_match('/\A<?[^<>\s@]+@[^<>\s@]+>?\z/D', $id)) {
+            return null;
+        }
+        $raw = $this->_getMessageByMessageID($id, true);
+
+        return is_string($raw) ? $raw : null;
+    }
+
     /**
      * Fetch one article by Message-ID and decode it, keeping what its yEnc header says
      * about the file it belongs to. Falls back to the alternate provider if enabled.

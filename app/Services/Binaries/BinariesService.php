@@ -34,6 +34,9 @@ class BinariesService
 
     private ?NNTPService $nntp = null;
 
+    private int $probeBytes = 0;
+    private int $probeCount = 0;
+
     private ProcessingRuntimeStateRepository $runtimeState;
 
     // Timing metrics
@@ -401,6 +404,27 @@ class BinariesService
                 }
             }
 
+            // Probe only selected repair articles, after the storage transaction
+            // and its advisory lock have both ended. Never trust an XOVER field.
+            if ($partRepair && $conflicts && config('nntmux.german_video_only')
+                && $groupMySQL['name'] === 'alt.binaries.hdtv.german') {
+                foreach ($parseResult['headers'] as $candidate) {
+                    $number = (int) $candidate['Number'];
+                    if (!isset($conflicts[$number], $repairedNumbers[$number])) {
+                        continue;
+                    }
+                    $result = $this->isolateConflict($candidate, $groupMySQL, $conflicts[$number][2]);
+                    VideoFilterStats::event('yEnc Zuordnung', $groupId, $result);
+                    if ($result === 'Separat bestaetigt') {
+                        $headersNotInserted = array_diff($headersNotInserted, [$number]);
+                    }
+                    // Budget limits, transport and DB failures must not trigger
+                    // early retirement. Normal bounded repair retries still apply.
+                    if ($result !== 'Nicht eindeutig') {
+                        unset($conflicts[$number]);
+                    }
+                }
+            }
             unset($rawChunk, $parseResult);
         }
         unset($headers);
@@ -469,6 +493,42 @@ class BinariesService
         return $returnArray;
     }
 
+    private function isolateConflict(array $header, array $group, int $stored): string
+    {
+        $bytes = (int) $header['Bytes'];
+        if ($bytes < 1 || $bytes > 2097152 || $this->probeCount >= 35 || $this->probeBytes + $bytes > 67108864) {
+            return 'Prueflimit';
+        }
+        $this->probeCount++;
+        $this->probeBytes += $bytes;
+        try {
+            $id = trim($header['Message-ID']);
+            $raw = $this->getNntp()->conflictBody($id);
+            if ($raw === null || $raw === '') {
+                return 'Abruf fehlgeschlagen';
+            }
+            $this->probeBytes += max(0, strlen($raw) - $bytes);
+            $key = \App\Services\Yenc\TotalConflict::isolationKey($header, (int) $group['id'], $stored, $raw, app(\App\Services\YencService::class));
+            if ($key === null) {
+                return 'Nicht eindeutig';
+            }
+            $header['_verifiedYencKey'] = $key;
+            if ($this->headerStorage->store([$header], $group, false) !== []) {
+                return 'Speicherfehler';
+            }
+            // INSERT IGNORE may have kept a different article at this slot.
+            $actual = DB::table('collections as c')->join('binaries as b', 'b.collections_id', '=', 'c.id')
+                ->join('parts as p', 'p.binaries_id', '=', 'b.id')
+                ->where('c.collectionhash', sha1("\0yenc:".$key, true))->where('c.groups_id', $group['id'])
+                ->where('b.totalparts', $header['matches'][3])->where('p.partnumber', $header['matches'][2])
+                ->where('p.number', $header['Number'])->value('p.messageid');
+
+            return $actual === $id ? 'Separat bestaetigt' : 'Slot nicht bestaetigt';
+        } catch (\Throwable) {
+            return 'Prueffehler';
+        }
+    }
+
     /**
      * Attempt to get missing article headers.
      *
@@ -479,6 +539,7 @@ class BinariesService
      */
     public function partRepair(array $groupArr): void
     {
+        $this->probeBytes = $this->probeCount = 0;
         $missingParts = $this->missedPartHandler->getMissingParts($groupArr['id']);
         $missingCount = \count($missingParts);
 

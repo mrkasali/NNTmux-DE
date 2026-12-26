@@ -42,8 +42,38 @@ final class GroupSurveyTest extends TestCase
         $running = [2 => true, 4 => true];
         self::assertSame(9, GroupYield::nextRange([7 => 1, 9 => 1], $owners, $running));
         self::assertNull(GroupYield::nextRange([7 => 1], $owners, $running));
+        self::assertSame(9, GroupYield::nextRange([7 => 1, 9 => 1], $owners, $running, 8));
+        self::assertSame(7, GroupYield::nextRange([7 => 1], $owners, $running, 8));
+        self::assertNull(GroupYield::nextRange([7 => 1], array_fill(0, 8, $owners[7]), array_fill(0, 4, true), 8));
         self::assertSame(7, GroupYield::nextRange([7 => 1], $owners, [4 => true]));
         self::assertSame(7, GroupYield::nextRange([7 => 1], array_fill_keys([2,4,7], 'other'), $running));
+    }
+
+    public function test_verified_collision_requires_consistent_geometry_and_crc(): void
+    {
+        $key = static function (int $slot, int $begin, string $payload, string $name = 'a.rar', string $poster = 'p', int $group = 53, int $stored = 8, int $total = 3) {
+            $header = ['From' => $poster, 'matches' => ['', 'Film yEnc', $slot, 3]];
+            $length = strlen($payload);
+            $end = $begin + $length - 1;
+            $crc = hash('crc32b', $payload);
+            $raw = "=ybegin part=$slot total=$total line=128 size=5 name=$name\r\n=ypart begin=$begin end=$end\r\n"
+                .str_repeat('k', $length)."\r\n=yend size=$length part=$slot pcrc32=$crc\r\n";
+
+            return \App\Services\Yenc\TotalConflict::isolationKey($header, $group, $stored, $raw, new \App\Services\YencService);
+        };
+        $first = $key(1, 1, 'AA');
+        self::assertNotNull($first);
+        self::assertSame($first, $key(2, 3, 'AA'));
+        self::assertSame($first, $key(3, 5, 'A'));
+        self::assertNotSame($first, $key(1, 1, 'AA', 'b.rar'));
+        self::assertNotSame($first, $key(1, 1, 'AA', poster: 'q'));
+        self::assertNotSame($first, $key(1, 1, 'AA', group: 54));
+        self::assertNull($key(1, 1, 'BB'));
+        self::assertNull($key(2, 2, 'AA'));
+        self::assertNull($key(3, 4, 'AA'));
+        self::assertNull($key(1, 1, 'AA', poster: ''));
+        self::assertNull($key(1, 1, 'AA', stored: 3));
+        self::assertNull($key(1, 1, 'AA', total: 8));
     }
 
     public function test_yenc_totals_are_diagnostic_only(): void
