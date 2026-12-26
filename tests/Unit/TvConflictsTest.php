@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use App\Services\Yenc\ConflictJournal;
 use App\Services\Yenc\TvConflictRepair;
 use App\Services\Yenc\TvConflicts;
 use PHPUnit\Framework\TestCase;
@@ -31,6 +32,49 @@ final class TvConflictsTest extends TestCase
         self::assertNull(TvConflicts::originalBatch(['1:1:20:2:23', ...$old]));
         self::assertNull(TvConflicts::originalBatch(array_slice($old, 1)));
         self::assertNull(TvConflicts::originalBatch([...$new, ...array_slice($old, 1)]));
+    }
+
+    public function test_replay_does_not_skip_or_overlap_large_article_numbers(): void
+    {
+        $high = 6000000000;
+        $low = $high - 2050;
+        $position = $high;
+        $seen = [];
+        while ($window = ConflictJournal::window($low, $high, $position)) {
+            [$from, $to] = $window;
+            self::assertSame($position, $to);
+            self::assertLessThanOrEqual(1000, $to - $from + 1);
+            $seen = [...$seen, ...range($to, $from)];
+            $position = $from - 1;
+        }
+        self::assertSame(range($high, $low), $seen);
+        self::assertNull(ConflictJournal::window(0, 5, 5));
+        self::assertNull(ConflictJournal::window(1, 5, 6));
+    }
+
+    public function test_replay_rejects_duplicate_or_unrelated_overviews(): void
+    {
+        $row = ['Number'=>'6000000000'];
+        self::assertSame([6000000000=>$row], ConflictJournal::overview([$row], 5999999999, 6000000001));
+        foreach ([[$row, $row], [['Number'=>100]]] as $bad) {
+            try {
+                ConflictJournal::overview($bad, 5999999999, 6000000001);
+                self::fail('Ambiguous overview accepted');
+            } catch (\UnexpectedValueException) {
+                self::assertTrue(true);
+            }
+        }
+    }
+
+    public function test_journal_never_counts_deferrals_or_failed_checks_as_repaired(): void
+    {
+        self::assertSame(['state'=>'pending','attempts'=>1], ConflictJournal::outcome('Prueflimit', 1));
+        foreach (['written','already_present','occupied','ambiguous','changed'] as $reason) {
+            self::assertSame($reason, ConflictJournal::outcome($reason, 0)['state']);
+        }
+        self::assertSame('unverified', ConflictJournal::outcome('Nicht eindeutig', 0)['state']);
+        self::assertSame('pending', ConflictJournal::outcome('storage_failed', 1)['state']);
+        self::assertSame('held', ConflictJournal::outcome('storage_failed', 2)['state']);
     }
 
     public function test_events_are_not_files(): void

@@ -17,6 +17,8 @@ use Illuminate\Support\Facades\Redis;
 final class TvConflictReport extends Command
 {
     protected $signature = 'de:tv-konflikte
+        {--journal : Offene TV-Konflikte und historische Header prüfen}
+        {--initialize : Journal anlegen und historische Grenzen einmalig festhalten}
         {--overview : Mit aktuellen Headern vergleichen}
         {--verify : yEnc mit einem gemeinsamen 64-MiB-Budget prüfen}
         {--apply : Nur bestätigte Segmente separat speichern}
@@ -26,7 +28,14 @@ final class TvConflictReport extends Command
 
     public function handle(): int
     {
-        if ($this->option('apply') && (!$this->option('verify') || !$this->option('expect'))) {
+        if ($this->option('initialize') && !$this->option('journal')) {
+            return self::FAILURE;
+        }
+        if ($this->option('journal') && (!$this->option('apply') || !$this->option('verify')
+            || $this->option('original46') || $this->option('expect'))) {
+            return self::FAILURE;
+        }
+        if (!$this->option('journal') && $this->option('apply') && (!$this->option('verify') || !$this->option('expect'))) {
             $this->error('Schreibmodus benötigt --verify und --expect.');
             return self::FAILURE;
         }
@@ -53,6 +62,21 @@ final class TvConflictReport extends Command
         $id = (int) DB::table('usenet_groups')->where('name', $group)->where('active', 1)->value('id');
         if (!$id) {
             return self::FAILURE;
+        }
+        if ($this->option('journal')) {
+            $result = \App\Services\Yenc\ConflictJournal::run($id, (bool) $this->option('initialize'));
+            $this->line('TV-Journal '.json_encode($result, JSON_THROW_ON_ERROR));
+            $stats = new \App\Support\VideoFilterStats;
+            $stats->count('TV-Journal', $id, 'runs');
+            foreach (['headers','imported','reconstructed'] as $metric) {
+                $stats->count('TV-Journal', $id, $metric, $result[$metric]);
+            }
+            foreach (['requested','verified','written','already_present','ambiguous','unconfirmed'] as $metric) {
+                $stats->count('TV-Journal', $id, $metric, $result['repair'][$metric] ?? 0);
+            }
+            $stats->count('TV-Journal', $id, 'reserved_bytes', $result['repair']['budget']['Reservierte Bytes'] ?? 0);
+            $stats->flush();
+            return self::SUCCESS;
         }
         $events = Redis::connection()->lrange('de:totals:v1:'.$id, 0, 255);
         if ($this->option('original46')) {

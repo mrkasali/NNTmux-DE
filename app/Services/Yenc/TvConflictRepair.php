@@ -11,6 +11,8 @@ use Illuminate\Support\Facades\DB;
  * The old binary, its parts and the normal scan pointers are never edited here. */
 final class TvConflictRepair
 {
+    public array $results = [];
+
     /** Refuse all contenders for a duplicated slot or Message-ID. */
     public static function unique(array $headers, array $keys): array
     {
@@ -37,6 +39,7 @@ final class TvConflictRepair
 
     public function run(array $group, array $records, array $overview, bool $apply): array
     {
+        $this->results = [];
         $id = (int) $group['id'];
         $name = $group['name'];
         if (!config('nntmux.german_video_only') || $name !== 'alt.binaries.tv.deutsch' || !$id) {
@@ -68,6 +71,7 @@ final class TvConflictRepair
                 if (preg_match('/\A[a-f0-9]{64}\z/', $result)) {
                     $keys[$n] = $result;
                 } else {
+                    $this->results[$n] = $result;
                     $stats[$result] = ($stats[$result] ?? 0) + 1;
                 }
             }
@@ -76,6 +80,9 @@ final class TvConflictRepair
         }
         $stats['budget'] = $batch->metrics();
         $usable = self::unique($headers, $keys);
+        foreach (array_diff_key($keys, $usable) as $n => $_) {
+            $this->results[$n] = 'ambiguous';
+        }
         $stats['ambiguous'] = count($keys) - count($usable);
         $stats['verified'] = count($usable);
         $stats['verified_files'] = count(array_unique($usable));
@@ -92,16 +99,19 @@ final class TvConflictRepair
             $existing = self::slot($id, $key, $header);
             if ($existing !== null) {
                 $label = $existing ? 'already_present' : 'occupied';
+                $this->results[$n] = $label;
                 $stats[$label] = ($stats[$label] ?? 0) + 1;
                 continue;
             }
             $header['_verifiedYencKey'] = $key;
+            $this->results[$n] = 'storage_failed';
             $pending[$n] = $header;
         }
         if ($pending) {
             $storage->store(array_values($pending), $group, false);
             foreach ($pending as $n => $header) {
                 if (self::slot($id, $usable[$n], $header) === true) {
+                    $this->results[$n] = 'written';
                     $stats['written']++;
                 }
             }

@@ -455,6 +455,14 @@ class BinariesService
 
         $repeated = [];
         if ($conflicts && config('nntmux.german_video_only')) {
+            if (getenv('NNTMUX_DE_JOURNAL') === '1') {
+                try {
+                    \App\Services\Yenc\ConflictJournal::save($groupId, $conflicts, 'live');
+                } catch (\Throwable $e) {
+                    Log::warning('Conflict journal unavailable', ['group'=>$groupId, 'error'=>$e::class]);
+                    VideoFilterStats::event('Journal', $groupId, 'save_failed');
+                }
+            }
             $repeated = \App\Services\Yenc\TotalConflict::remember($groupId, $conflicts, $partRepair);
         }
         // The parser also retires non-binary and blacklisted rows. They are
