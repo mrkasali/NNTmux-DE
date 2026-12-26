@@ -36,6 +36,14 @@ final class BinaryHandler
     /** @var array<int, string> Fixed diagnostics for this batch, without filenames. */
     private array $unresolved = [];
 
+    /** @var array<int, array{int,int}> Binary ID and stored total for this batch. */
+    private array $totalConflicts = [];
+
+    public function totalConflict(int $index): ?array
+    {
+        return $this->totalConflicts[$index] ?? null;
+    }
+
     public function unresolvedReason(int $index): string
     {
         return $this->unresolved[$index] ?? 'Binary unresolved';
@@ -51,6 +59,7 @@ final class BinaryHandler
      */
     public function reset(): void
     {
+        $this->totalConflicts = [];
         $this->unresolved = [];
         $this->insertedBinaryIds = [];
         $this->expandedBinaryIds = [];
@@ -115,6 +124,7 @@ final class BinaryHandler
      */
     public function getOrCreateBinaries(array $records, int $groupId): array
     {
+        $this->totalConflicts = [];
         $this->unresolved = [];
         $strict = (bool) config('nntmux.german_video_only');
         $resolved = [];
@@ -182,6 +192,7 @@ final class BinaryHandler
                 foreach ($indexesByArticleKey[$articleKey] ?? [] as $index) {
                     if ($strict && (int) $records[$index]['header']['matches'][3] !== $result['totals'][$lookupKey]) {
                         $this->unresolved[$index] = 'Binary stored total mismatch';
+                        $this->totalConflicts[$index] = [$binaryId, $result['totals'][$lookupKey]];
                         continue;
                     }
                     $resolved[$index] = $binaryId;

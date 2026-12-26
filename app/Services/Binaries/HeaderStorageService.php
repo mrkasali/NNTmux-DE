@@ -35,6 +35,14 @@ final class HeaderStorageService
     /** @var array<int|string, string> Reasons for the current store call only. */
     private array $failureReasons = [];
 
+    private array $conflicts = [];
+
+    public function totalConflict(int|string $number): ?array
+    {
+        return $this->failureReason($number) === 'Binary stored total mismatch'
+            ? ($this->conflicts[$number] ?? null) : null;
+    }
+
     private ?\Throwable $lastStorageException = null;
 
     public function __construct(
@@ -66,6 +74,7 @@ final class HeaderStorageService
     public function store(array $headers, array $groupMySQL, bool $addToPartRepair = true): array
     {
         $this->failureReasons = [];
+        $this->conflicts = [];
         if (empty($headers)) {
             return [];
         }
@@ -360,6 +369,11 @@ final class HeaderStorageService
         foreach ($binaryRecords as $index => $record) {
             $header = $record['header'];
             if (! isset($binaryIds[$index])) {
+                $conflict = $this->binaryHandler->totalConflict($index);
+                if ($conflict !== null && isset($header['Number'])) {
+                    $this->conflicts[$header['Number']] = [(int) $header['Number'], ...$conflict,
+                        (int) $header['matches'][2], (int) $header['matches'][3]];
+                }
                 $this->skipUnresolvedHeader($header, $this->binaryHandler->unresolvedReason($index));
                 $skipped++;
 

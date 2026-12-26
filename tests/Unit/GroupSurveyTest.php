@@ -36,6 +36,28 @@ final class GroupSurveyTest extends TestCase
             GroupYield::prioritize(['other', 'alt.binaries.hdtv.german', 'alt.binaries.tv.german']));
     }
 
+    public function test_range_scheduling_skips_busy_groups_and_resumes_after_completion(): void
+    {
+        $owners = [2 => 'alt.binaries.hdtv.german', 4 => 'alt.binaries.hdtv.german', 7 => 'alt.binaries.hdtv.german', 9 => 'other'];
+        $running = [2 => true, 4 => true];
+        self::assertSame(9, GroupYield::nextRange([7 => 1, 9 => 1], $owners, $running));
+        self::assertNull(GroupYield::nextRange([7 => 1], $owners, $running));
+        self::assertSame(7, GroupYield::nextRange([7 => 1], $owners, [4 => true]));
+        self::assertSame(7, GroupYield::nextRange([7 => 1], array_fill_keys([2,4,7], 'other'), $running));
+    }
+
+    public function test_yenc_totals_are_diagnostic_only(): void
+    {
+        $parse = static fn (string $total) => \App\Services\Yenc\ArticleFrame::parse(
+            "=ybegin part=2 $total line=128 size=8 name=test.rar\r\n=ypart begin=3 end=4\r\nxx\r\n=yend size=2 part=2\r\n"
+        );
+        foreach (['total=4' => 'matches_header', 'total=5' => 'matches_database', 'total=3' => 'different_total', '' => 'unknown_total'] as $tag => $expected) {
+            self::assertSame($expected, \App\Services\Yenc\TotalConflict::classify($parse($tag), 2, 4, 5));
+        }
+        self::assertSame('different_slot', \App\Services\Yenc\TotalConflict::classify($parse('total=4'), 1, 4, 5));
+        self::assertSame('missing_frame', \App\Services\Yenc\TotalConflict::classify(null, 2, 4, 5));
+    }
+
     public function test_header_workers_reserve_backfill_and_postprocessing_capacity(): void
     {
         self::assertSame(1, GroupYield::headerWorkers(1, 1, 1));

@@ -335,6 +335,7 @@ class BinariesService
 
         $headersNotInserted = [];
         $failureCounts = [];
+        $conflicts = [];
         $repairedNumbers = [];
         $missingPartSet = $missingParts === null
             ? null
@@ -376,6 +377,9 @@ class BinariesService
                 try {
                     foreach ($this->headerStorage->store($parseResult['headers'], $groupMySQL, $addToPartRepair) as $failed) {
                         $headersNotInserted[] = $failed;
+                        if (($track || $partRepair) && ($conflict = $this->headerStorage->totalConflict($failed)) !== null) {
+                            $conflicts[$failed] = $conflict;
+                        }
                         if ($track) {
                             $reason = $this->headerStorage->failureReason($failed);
                             $failureCounts[$reason] = ($failureCounts[$reason] ?? 0) + 1;
@@ -408,13 +412,19 @@ class BinariesService
         $this->startPR = Carbon::now();
         $this->timeInsert = $this->startPR->diffInSeconds($this->startUpdate, true);
 
+        $repeated = [];
+        if ($conflicts && config('nntmux.german_video_only')) {
+            $repeated = \App\Services\Yenc\TotalConflict::remember($groupId, $conflicts, $partRepair);
+        }
         // The parser also retires non-binary and blacklisted rows. They are
         // terminal skips, not recovered parts. Never count them as stored.
         if ($partRepair && $repairedNumbers !== []) {
             $retired = array_values(array_diff(array_keys($repairedNumbers), $headersNotInserted));
-            $this->missedPartHandler->removeRepairedParts($retired, $groupMySQL['id']);
+            // End only an identical, confirmed repeat. No part is attached or counted as recovered.
+            $this->missedPartHandler->removeRepairedParts([...$retired, ...$repeated], $groupMySQL['id']);
             if (config('nntmux.german_video_only')) {
                 $repairStats = new VideoFilterStats;
+                $repairStats->count('Reparatur', $groupId, 'Wiederholter Segmentkonflikt', count($repeated));
                 $skipped = $this->notYEnc + $this->headersBlackListed;
                 $repairStats->count('Reparatur', $groupId, 'Gefiltert', $skipped);
                 $repairStats->count('Reparatur', $groupId, 'Ohne Speicherfehler verarbeitet', count($retired) - $skipped);

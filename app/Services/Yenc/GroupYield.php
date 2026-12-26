@@ -126,6 +126,31 @@ final class GroupYield
             'subject_hint' => GermanVideo::titleDecision($category, $subject, ''), 'file_hints' => $hints];
     }
 
+    /** Prefer free groups over a third simultaneous range. Limit competing
+     * HDTV writers even when it is the only group with pending ranges. */
+    public static function nextRange(array $queue, array $owners, array $running): int|string|null
+    {
+        $active = [];
+        foreach ($running as $id => $_) {
+            if (isset($owners[$id])) {
+                $group = $owners[$id];
+                $active[$group] = ($active[$group] ?? 0) + 1;
+            }
+        }
+        $fallback = null;
+        foreach ($queue as $id => $_) {
+            $group = $owners[$id] ?? null;
+            if ($group === null || ($active[$group] ?? 0) < 2) {
+                return $id;
+            }
+            if ($group !== 'alt.binaries.hdtv.german') {
+                $fallback ??= $id;
+            }
+        }
+
+        return $fallback;
+    }
+
     /** Preserve job IDs and order within a group, but start each group's first
      * job before dispatching the second range of a busy group.
      * @param array<int,string> $jobs

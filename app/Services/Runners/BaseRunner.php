@@ -108,6 +108,14 @@ abstract class BaseRunner
     private function runWorkerPool(array $commands, int $maxProcesses, int $timeout, bool $stream): array
     {
         $queue = $commands;
+        $rangeOwners = [];
+        if ($this instanceof BinariesRunner && getenv('NNTMUX_DE_FAST') === '1' && config('nntmux.german_video_only')) {
+            foreach ($commands as $id => $command) {
+                if (is_array($command) && ($command[2] ?? '') === 'articles:get-range' && ($command[3] ?? '') === 'binaries') {
+                    $rangeOwners[$id] = $command[4];
+                }
+            }
+        }
         $running = [];
         $results = [];
         $this->workerOutcomes = [];
@@ -130,7 +138,12 @@ abstract class BaseRunner
                     break;
                 }
                 while (! $this->isCancellationRequested() && count($running) < max(1, $maxProcesses) && $queue !== []) {
-                    $key = array_key_first($queue);
+                    $key = $rangeOwners
+                        ? \App\Services\Yenc\GroupYield::nextRange($queue, $rangeOwners, $running)
+                        : array_key_first($queue);
+                    if ($key === null) {
+                        break;
+                    }
                     $process = $this->workerProcess($queue[$key]);
                     unset($queue[$key]);
                     $process->setTimeout($timeout);
