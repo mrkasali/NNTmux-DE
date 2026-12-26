@@ -43,6 +43,14 @@ Mit `NNTMUX_DE_BATCH=1` bündelt der automatische Lauf jeweils zwei benachbarte 
 
 Unter `Wunsch90` zählt `requests` logische Abrufe ohne interne Verbindungswiederholungen. `age_d_N` zählt Läufe mit einer Datumsstichprobe von N Tagen im letzten verarbeiteten Block. Das ist keine Garantie für eine lückenlose Abdeckung. Ältere Läufe ohne die neuen Zähler sind in der Wochenstatistik enthalten.
 
+### Parallelisierung im vorhandenen Worker-Pool
+
+Mit `NNTMUX_DE_WANTED_PARALLEL=1` ersetzt der Header-Runner die obige Planung durch bis zu vier Gruppen pro 30 Sekunden, begrenzt auf die Hälfte der vorhandenen Worker. Wenn längere reguläre Aufträge noch laufen, prüft er auch zwischendurch, ob Plätze frei sind. Laufende und wartende Suchgruppen werden dabei mitgezählt. Eine Gruppe bekommt im selben Pool keinen zweiten gleichzeitigen Suchauftrag. Eine belegte Gruppensperre bewirkt, dass der automatische Auftrag aussetzt. Es gibt keine zusätzlichen Worker oder BODY-Abrufe. Das Volumen der Header pro Stunde kann steigen.
+
+Jeder Suchauftrag umfasst weiterhin höchstens sechs logische Blöcke mit je 2.000 Artikelnummern. Ein neuer Start ist erst möglich, wenn ein Worker frei ist. 48.000 Artikelnummern pro 30 Sekunden sind eine rechnerische Obergrenze für die Planung. Die tatsächliche Rate hängt unter anderem von Gruppendichte, Verfügbarkeit und Serverantwortzeit ab.
+
+Für den Durchsatz über die gesamte Zeit die Änderung von `headers` durch die Messdauer in Sekunden teilen. Für die Rate pro aktivem Suchworker die Änderung von `timed_headers` durch die Änderung von `active_ms` in Sekunden teilen. `overview_ms` enthält die Dauer der Übersichtsabfragen einschließlich der dabei ausgeführten Wiederholungen bei erfolgreichen Abrufen. Zeiten paralleler Worker summieren sich. Die Zähler gelten erst ab Installation der neuen Version.
+
 Der Suchlauf berücksichtigt zusätzlich Gruppen aus früheren Treffern. Als Startwerte dienen für Family Guy hdtv.german und für One Piece anime.german, dvd.german und barbarella. Neue eindeutige Titelhinweise aus der Speicherung ergänzen die Auswahl für bis zu 90 Tage. Nur aktive Gruppen kommen infrage. Explizites `--group` ersetzt die automatische Auswahl.
 
 Der Zeitrahmen gilt für die gesondert geladenen Header. Datumslose oder zu alte Artikel werden dabei nicht gespeichert. Zwei vollständig ältere Blöcke in Folge oder der Gruppenanfang lösen eine Pause von 24 Stunden aus. Das ist eine Näherung bei nicht chronologischen Artikeln. Leere oder fehlerhafte Abrufe behalten ihre Position für den nächsten Versuch. Der Suchstand hängt vom Wunschbestand ab. Änderungen können einen neuen Durchlauf auslösen.

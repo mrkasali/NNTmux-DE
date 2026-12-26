@@ -37,7 +37,7 @@ class BinariesRunner extends BaseRunner
             foreach ($work as $group) {
                 $commands[] = [PHP_BINARY, base_path('artisan'), 'update:binaries', (string) $group->name, (string) $group->max];
             }
-            $this->runStreamingCommands(array_values(WantedHistory::jobs($maxProcesses) + $commands), $maxProcesses, 'binaries');
+            $this->runStreamingCommands(WantedHistory::jobs($maxProcesses) + $commands, $maxProcesses, 'binaries');
 
             return;
         }
@@ -55,7 +55,9 @@ class BinariesRunner extends BaseRunner
 
         foreach ($results as $groupName => $output) {
             echo $output;
-            cli()->primary('Updated group '.$groupName);
+            if (!str_starts_with((string) $groupName, 'wanted:')) {
+                cli()->primary('Updated group '.$groupName);
+            }
         }
     }
 
@@ -156,7 +158,7 @@ class BinariesRunner extends BaseRunner
             foreach ($queues as $queue) {
                 $commands[] = $this->buildDnrCommand($queue);
             }
-            $this->runStreamingCommands(array_values(WantedHistory::jobs($maxProcesses) + $commands), $maxProcesses, 'safe_binaries');
+            $this->runStreamingCommands(WantedHistory::jobs($maxProcesses) + $commands, $maxProcesses, 'safe_binaries');
 
             return;
         }

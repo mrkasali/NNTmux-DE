@@ -27,6 +27,18 @@ final class WantedHistoryTest extends TestCase
         ], ['m' => ['alt.binaries.test']]));
     }
 
+    public function test_refill_preserves_live_capacity_and_tracks_groups_across_rounds(): void
+    {
+        self::assertSame([2, []], WantedHistory::capacity(8, [], false));
+        self::assertSame([4, []], WantedHistory::capacity(8, [], true));
+        self::assertSame([0, []], WantedHistory::capacity(1, [], true));
+        self::assertSame([2, []], WantedHistory::capacity(5, [3, 'regular'], true));
+        $keys = ['wanted:a', 'regular', 1, 'wanted:b:7'];
+        self::assertSame([2, ['a', 'b']], WantedHistory::capacity(8, $keys, true));
+        self::assertSame([0, ['a', 'b']], WantedHistory::capacity(4, $keys, true));
+        self::assertSame([0, ['a', 'b']], WantedHistory::capacity(2, $keys, false));
+    }
+
     public function test_paired_overviews_keep_the_checkpoint_boundary(): void
     {
         $rows = array_map(fn ($n) => ['Number' => (string) $n], [5001, 1000, 1001, 3000, 3001, 5000]);

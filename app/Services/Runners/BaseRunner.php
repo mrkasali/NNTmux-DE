@@ -118,6 +118,9 @@ abstract class BaseRunner
         }
         $running = [];
         $results = [];
+        $refill = $this instanceof BinariesRunner && getenv('NNTMUX_DE_WANTED_PARALLEL') === '1';
+        $nextCheck = microtime(true) + 30;
+        $round = 0;
         $this->workerOutcomes = [];
         $this->cancellationRequested = false;
         $handlers = [];
@@ -136,6 +139,25 @@ abstract class BaseRunner
             while ($queue !== [] || $running !== []) {
                 if ($this->isCancellationRequested()) {
                     break;
+                }
+                // Revisit scheduling during long regular batches. Never keep
+                // the runner alive for history alone or increase its pool size.
+                if ($refill && microtime(true) >= $nextCheck && count($running) < $maxProcesses) {
+                    $nextCheck = microtime(true) + 5;
+                    $keys = array_keys($running + $queue);
+                    $ordinary = array_filter($keys, static fn ($k) => !str_starts_with((string) $k, 'wanted:'));
+                    if ($ordinary) {
+                        $extra = \App\Services\Binaries\WantedHistory::jobs($maxProcesses, $keys);
+                        if ($extra) {
+                            $round++;
+                            $add = [];
+                            foreach ($extra as $id => $command) {
+                                $add[$id.':'.$round] = $command;
+                            }
+                            $queue = $add + $queue;
+                            $nextCheck = microtime(true) + 30;
+                        }
+                    }
                 }
                 while (! $this->isCancellationRequested() && count($running) < max(1, $maxProcesses) && $queue !== []) {
                     $key = $rangeOwners

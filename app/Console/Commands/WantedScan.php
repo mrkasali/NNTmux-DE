@@ -112,7 +112,7 @@ final class WantedScan extends Command
         $lock = Cache::lock('de:wanted:scan'.($auto ? ':'.$scope[0] : ''), 3600);
         if (!$lock->get()) {
             $this->warn('Wunschsuche läuft bereits');
-            return self::FAILURE;
+            return $auto ? self::SUCCESS : self::FAILURE;
         }
         try {
             $days = $this->number('days', 0, 90) ?? 0;
@@ -174,6 +174,9 @@ final class WantedScan extends Command
                     $guard = Cache::lock('de:wanted:worker:'.$name, 3600);
                     if (!$guard->get()) {
                         $this->warn('Bereits aktiv '.$name);
+                        if ($auto) {
+                            return self::SUCCESS;
+                        }
                         continue;
                     }
                     try {
@@ -288,6 +291,8 @@ final class WantedScan extends Command
             $this->line($name.' Zeitfenster bereits geprüft');
             return;
         }
+        $started = hrtime(true);
+        $fetchNanos = 0;
         $client = new NNTPService;
         $parser = new HeaderParser;
         $owner = new CrossPostOwnership;
@@ -329,6 +334,7 @@ final class WantedScan extends Command
                 } else {
                     $pair = $fast && !$near && $i + 1 < $blocks && $lo - $first >= 2000;
                     $start = $pair ? $lo - 2000 : $lo;
+                    $fetchStart = hrtime(true);
                     $stats['requests'] = ($stats['requests'] ?? 0) + 1;
                     try {
                         $rows = $this->overview($client, $name, "$start-$hi");
@@ -344,6 +350,7 @@ final class WantedScan extends Command
                         $stats['requests']++;
                         $rows = $this->overview($client, $name, "$lo-$hi");
                     }
+                    $fetchNanos += hrtime(true) - $fetchStart;
                     if ($pair) {
                         [$rows, $buffer] = WantedHistory::split($rows, $start, $hi);
                     }
@@ -408,10 +415,13 @@ final class WantedScan extends Command
         } finally {
             if ($this->option('auto')) {
                 \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'runs');
+                $stats['active_ms'] = max(1, (int) round((hrtime(true) - $started) / 1000000));
+                $stats['overview_ms'] = (int) round($fetchNanos / 1000000);
+                \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'timed_headers', $stats['headers']);
                 if (isset($stats['sample_age_days'], $stats['next_high'])) {
                     \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'age_d_'.min(90, $stats['sample_age_days']));
                 }
-                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary', 'requests'] as $metric) {
+                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary', 'requests', 'active_ms', 'overview_ms'] as $metric) {
                     if (!empty($stats[$metric])) {
                         \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], $metric, $stats[$metric]);
                     }

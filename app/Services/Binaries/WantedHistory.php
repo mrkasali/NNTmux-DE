@@ -120,12 +120,27 @@ final class WantedHistory
         return array_slice([...array_slice($names, $position), ...array_slice($names, 0, $position)], 0, $slots);
     }
 
-    /** At most two existing worker slots. Never increase the runner's concurrency. */
-    public static function jobs(int $workers): array
+    /** Leave at least half the pool for normal headers. Never start a second
+     * historical job for a group already queued or running in this pool. */
+    public static function capacity(int $workers, array $keys, bool $fast): array
+    {
+        $busy = [];
+        foreach ($keys as $key) {
+            if (is_string($key) && str_starts_with($key, 'wanted:')) {
+                $busy[] = explode(':', $key, 3)[1];
+            }
+        }
+        $slots = min($fast ? 4 : 2, intdiv($workers, 2));
+        return [max(0, $slots - count($busy)), $busy];
+    }
+
+    public static function jobs(int $workers, array $keys = []): array
     {
         try {
-            if ($workers < 2 || getenv('NNTMUX_DE_HISTORY') !== '90' || !WantedQueue::enabled()
-                || !Cache::add('de:wanted:tick', 1, 60)) {
+            $fast = getenv('NNTMUX_DE_WANTED_PARALLEL') === '1';
+            [$slots, $busy] = self::capacity($workers, $keys, $fast);
+            if (!$slots || getenv('NNTMUX_DE_HISTORY') !== '90' || !WantedQueue::enabled()
+                || !Cache::add('de:wanted:tick', 1, $fast ? 30 : 60)) {
                 return [];
             }
             $wishes = WantedQueue::wishes();
@@ -139,8 +154,18 @@ final class WantedHistory
             $prefix = 'de:wanted:older:90:'.hash('sha256', json_encode($wishes, JSON_THROW_ON_ERROR)).':';
             $names = array_values(array_filter($names, static fn ($name) => !Cache::get($prefix.$name.':done')));
             $next = (int) Cache::get('de:wanted:rotation', 0);
-            $selected = self::rotate($names, $next, min(2, intdiv($workers, 2)));
-            Cache::put('de:wanted:rotation', $next + count($selected), 86400);
+            $selected = [];
+            foreach (self::rotate($names, $next, count($names)) as $name) {
+                $next++;
+                if (in_array($name, $busy, true)) {
+                    continue;
+                }
+                $selected[] = $name;
+                if (count($selected) >= $slots) {
+                    break;
+                }
+            }
+            Cache::put('de:wanted:rotation', $next, 86400);
             $jobs = [];
             foreach ($selected as $name) {
                 $jobs['wanted:'.$name] = [PHP_BINARY, base_path('artisan'), 'de:wunsch', '--auto',
