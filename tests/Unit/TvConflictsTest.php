@@ -4,11 +4,24 @@ declare(strict_types=1);
 
 namespace Tests\Unit;
 
+use App\Services\Yenc\TvConflictRepair;
 use App\Services\Yenc\TvConflicts;
 use PHPUnit\Framework\TestCase;
 
 final class TvConflictsTest extends TestCase
 {
+    public function test_only_unique_verified_parts_are_eligible(): void
+    {
+        $a = str_repeat('a', 64);
+        $b = str_repeat('b', 64);
+        $row = static fn ($slot, $mid) => ['matches'=>[2=>$slot], 'Message-ID'=>$mid];
+        $headers = [$row(1, 'a@x'), $row('01', 'b@x'), $row(2, 'c@x'),
+            $row(3, '<c@x>'), $row(1, 'd@x'), $row(5, 'e@x'), $row(4, 'f@x')];
+        self::assertSame([4=>$b, 6=>$a], TvConflictRepair::unique(
+            $headers, [$a, $a, $a, $b, $b, 'invalid', $a, $a]
+        ));
+    }
+
     public function test_events_are_not_files(): void
     {
         [$rows, $stats] = TvConflicts::parse(['6000000002:4:5:2:7','6000000001:4:5:1:7',

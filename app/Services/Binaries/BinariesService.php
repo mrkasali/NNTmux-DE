@@ -562,7 +562,7 @@ class BinariesService
 
         if ((int) $groupArr['id'] === 53 && $groupArr['name'] === 'alt.binaries.hdtv.german' && config('nntmux.german_video_only')) {
             $server = config('nntmux_nntp.use_alternate_nntp_server') ? 'alternate' : 'main';
-            $this->repairBatch = new RepairBatch((int) config("nntmux_nntp.{$server}_nntp_connections"));
+            $this->repairBatch = new RepairBatch((int) config("nntmux_nntp.{$server}_nntp_connections"), (int) $groupArr['id']);
         }
         try {
             foreach ($ranges as $range) {

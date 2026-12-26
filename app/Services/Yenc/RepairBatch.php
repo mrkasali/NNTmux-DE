@@ -7,7 +7,7 @@ namespace App\Services\Yenc;
 use App\Services\NNTP\NNTPService;
 use App\Services\YencService;
 
-/** One budget for the entire HDTV repair pass, including every child. */
+/** One budget for the entire group repair pass, including every child. */
 final class RepairBatch
 {
     public const LIMIT = 200;
@@ -26,7 +26,7 @@ final class RepairBatch
             'Parallele Batches' => $this->parallel, 'Workerfehler' => $this->failures];
     }
 
-    public function __construct(int $connections)
+    public function __construct(int $connections, private int $groupId = 53)
     {
         if ($connections >= 50 && PHP_SAPI === 'cli' && function_exists('proc_open')) {
             $this->width = 4;
@@ -61,7 +61,7 @@ final class RepairBatch
             }
             $jobs[$number] = json_encode([trim($header['Message-ID']), $limit, $conflicts[$number][2],
                 base64_encode($header['From'] ?? ''), base64_encode($header['matches'][1]),
-                (int) $header['matches'][2], (int) $header['matches'][3]], JSON_THROW_ON_ERROR);
+                (int) $header['matches'][2], (int) $header['matches'][3], $this->groupId], JSON_THROW_ON_ERROR);
             if (count($jobs) === $this->width) {
                 yield from $this->dispatch($jobs);
                 $jobs = [];
@@ -119,7 +119,7 @@ final class RepairBatch
 
     private function probe(string $job): array
     {
-        [$id, $limit, $stored, $poster, $subject, $slot, $total] = json_decode($job, true, 8, JSON_THROW_ON_ERROR);
+        [$id, $limit, $stored, $poster, $subject, $slot, $total, $group] = json_decode($job, true, 8, JSON_THROW_ON_ERROR);
         $result = ['mid' => hash('sha256', $job), 'bytes' => 0, 'entry' => 'Abruf fehlgeschlagen'];
         try {
             if (!$this->client) {
@@ -136,7 +136,7 @@ final class RepairBatch
             }
             $result['bytes'] = strlen($raw);
             $header = ['From' => base64_decode($poster), 'matches' => ['', base64_decode($subject), $slot, $total]];
-            $result['entry'] = TotalConflict::isolationKey($header, 53, $stored, $raw, app(YencService::class)) ?? 'Nicht eindeutig';
+            $result['entry'] = TotalConflict::isolationKey($header, $group, $stored, $raw, app(YencService::class)) ?? 'Nicht eindeutig';
         } catch (\Throwable) {
             $this->disconnect();
             $result['entry'] = 'Prueffehler';
