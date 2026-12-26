@@ -50,14 +50,24 @@ final class GermanVideo
             || self::titleDecision(Category::TV_OTHER, $header, '') !== 'accepted') {
             return null;
         }
-        $file = trim($header);
-        if (preg_match('~^[^"]*"([^"]+)"(?:\s+(?:yEnc|\d+(?:\s+bytes)?))*\s*$~iD', $file, $match)) {
+        if (strlen($header) > 2048 || preg_match('~[[:cntrl:]]~', $header)
+            || preg_match_all('~(?<![a-z0-9])(?:family[ ._-]*guy|one[ ._-]*piece)(?![a-z0-9])~i', $header) !== 1
+            || preg_match_all('~\.(?:mkv|mp4|avi)(?![a-z0-9])~i', $header) !== 1
+            || preg_match('~\b(?:password|passwort|encrypted|verschlüsselt|verschluesselt|xxx|subbed|subs|omu|english[ ._-]+only)\b~iu', str_replace('_', '.', $header))) {
+            return null;
+        }
+        // SegmentSubject always appends yEnc, even for an unquoted filename.
+        $file = preg_replace('~(?:\s+(?:yEnc|\d+(?:\s+bytes)?))+\s*$~iD', '', trim($header));
+        if (preg_match('~^[^"]*"([^"]+)"$~D', $file, $match)) {
             $file = $match[1];
         }
+        // Strip only a file counter or an explicit opaque posting identifier.
+        // Language, video and episode evidence must survive inside the file.
+        $file = preg_replace('~^(?:(?:\[\d{1,5}/\d{1,5}\]|\[[a-f0-9]{16,64}\]|[a-f0-9]{24,64})[ ._-]+){1,2}~i', '', $file);
+        $episode = '(?:s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,3}|staffel[ ._-]+\d{1,2}[ ._-]+folge[ ._-]+\d{1,4})';
         if (strlen($file) > 250 || preg_match('~[[:cntrl:]"/\\\\]~', $file)
-            || ! preg_match('~^((?:family[ ._-]*guy|one[ ._-]*piece)[ ._-]+(?:s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,3})[ ._-]+.+)\.(?:mkv|mp4|avi)$~iD', $file, $match)
-            || preg_match('~\b(?:password|passwort|encrypted|xxx|subbed|subs|omu|english[ ._-]+only)\b~i', str_replace('_', '.', $header))
-            || preg_match_all('~(?<![a-z0-9])(?:s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,3})(?![a-z0-9])~i', $header) !== 1) {
+            || !preg_match('~^((?:family[ ._-]*guy|one[ ._-]*piece)[ ._-]+(?:(?:\((?:19|20)\d{2}\)|(?:19|20)\d{2})[ ._-]+)?(?:'.$episode.'|\['.$episode.'\])[ ._-]+.+)\.(?:mkv|mp4|avi)$~iD', $file, $match)
+            || preg_match_all('~(?<![a-z0-9])(?:'.$episode.'|(?:e|ep|episode|folge|staffel|season|s)[ ._-]*\d{1,4})(?![a-z0-9])~i', $header) !== 1) {
             return null;
         }
         $name = $match[1];

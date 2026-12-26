@@ -26,6 +26,26 @@ final class GermanVideoTest extends TestCase
         self::assertNull(GermanVideo::episodeFile($file, 99999999, 20, 20));
     }
 
+    public function test_only_complete_and_unambiguous_named_payloads_can_identify_opaque_posts(): void
+    {
+        $hash = str_repeat('af', 16);
+        foreach (['Family.Guy.S22E03.German.DL.1080p.WEB-DL', 'One.Piece.[S01E12].German.720p',
+            'Family.Guy.Staffel.5.Folge.3.Deutsch.1080p', 'One.Piece.2023.S01E02.German.1080p'] as $name) {
+            foreach (['', '[02/10] ', $hash.' - ', '['.$hash.'] '] as $prefix) {
+                $subject = \App\Services\Binaries\SegmentSubject::parse($prefix.$name.'.mkv yEnc (1/20)')[1];
+                self::assertSame($name, GermanVideo::episodeFile($subject, 200000000, 20, 20), $subject);
+            }
+        }
+        $file = 'Family.Guy.S22E03.German.1080p.mkv';
+        foreach ([$hash.'.mkv yEnc', 'One.Piece "'.$file.'" yEnc', 'S02E02 "'.$file.'" yEnc',
+            'German "Family.Guy.S22E03.1080p.mkv" yEnc', 'Other.mkv "'.$file.'" yEnc',
+            $hash.' - '.$file.'.par2 yEnc', $hash.' - '.$file.'.exe yEnc',
+            'Family.Guy.S22E03.E04.German.1080p.mkv yEnc', 'password "'.$file.'" yEnc',
+            'Family.Guy.S22E03.German.Subs.1080p.mkv yEnc'] as $bad) {
+            self::assertNull(GermanVideo::episodeFile($bad, 200000000, 20, 20), $bad);
+        }
+    }
+
     public function test_series_metrics_only_use_fixed_keys_and_preserve_totals(): void
     {
         $stats = new \App\Support\VideoFilterStats;
