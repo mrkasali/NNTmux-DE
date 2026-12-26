@@ -140,6 +140,20 @@ final class MissedPartHandler
         }
     }
 
+    /** Count only selected requests still queued after parsing and storage. */
+    public function chargeSelected(int $groupId, array $numbers): int
+    {
+        $remaining = 0;
+        foreach (array_chunk(array_unique($numbers), $this->chunkSize) as $chunk) {
+            $remaining += DB::update(
+                'UPDATE missed_parts SET attempts = attempts + 1 WHERE groups_id = ? AND attempts < ? AND numberid IN ('.RawSql::placeholders(count($chunk)).')',
+                [$groupId, $this->partRepairMaxTries, ...$chunk]
+            );
+        }
+
+        return $remaining;
+    }
+
     /**
      * Increment attempts for parts that weren't repaired.
      */

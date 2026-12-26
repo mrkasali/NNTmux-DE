@@ -294,10 +294,7 @@ class BinariesService
         $groupId = (int) $groupMySQL['id'];
         $headers = $this->downloadHeaders($partRepair);
         if ($headers === null) {
-            if ($partRepair) {
-                $this->missedPartHandler->incrementRangeAttempts($groupMySQL['id'], $first, $last);
-            }
-
+            // partRepair accounts for each selected number once, including failed requests.
             if (! $partRepair) {
                 if ($track) {
                     VideoFilterStats::event('Abruf', $groupId, 'overview_error');
@@ -411,12 +408,19 @@ class BinariesService
         $this->startPR = Carbon::now();
         $this->timeInsert = $this->startPR->diffInSeconds($this->startUpdate, true);
 
-        // Handle repaired parts
+        // The parser also retires non-binary and blacklisted rows. They are
+        // terminal skips, not recovered parts. Never count them as stored.
         if ($partRepair && $repairedNumbers !== []) {
-            $this->missedPartHandler->removeRepairedParts(
-                array_values(array_diff(array_keys($repairedNumbers), $headersNotInserted)),
-                $groupMySQL['id']
-            );
+            $retired = array_values(array_diff(array_keys($repairedNumbers), $headersNotInserted));
+            $this->missedPartHandler->removeRepairedParts($retired, $groupMySQL['id']);
+            if (config('nntmux.german_video_only')) {
+                $repairStats = new VideoFilterStats;
+                $skipped = $this->notYEnc + $this->headersBlackListed;
+                $repairStats->count('Reparatur', $groupId, 'Gefiltert', $skipped);
+                $repairStats->count('Reparatur', $groupId, 'Ohne Speicherfehler verarbeitet', count($retired) - $skipped);
+                $repairStats->count('Reparatur', $groupId, 'Speicherfehler', count($headersNotInserted));
+                $repairStats->flush();
+            }
         }
 
         // Handle part repair tracking
@@ -490,16 +494,11 @@ class BinariesService
             $this->scan($groupArr, $range['partfrom'], $range['partto'], 'partrepair', $range['partlist']);
         }
 
-        // Calculate parts repaired
-        $lastPartNumber = $missingParts[$missingCount - 1]->numberid;
-        $remainingCount = $this->missedPartHandler->getCount($groupArr['id'], $lastPartNumber);
-        $partsRepaired = $missingCount - $remainingCount;
-
-        // Update attempts on remaining parts
-        $this->missedPartHandler->incrementAttempts($groupArr['id'], $lastPartNumber);
+        // Do not charge unrelated articles enqueued during a long NNTP fetch.
+        $remainingCount = $this->missedPartHandler->chargeSelected((int) $groupArr['id'], array_column($missingParts, 'numberid'));
 
         if ($this->config->echoCli) {
-            cli()->primary(PHP_EOL.number_format($partsRepaired).' parts repaired.');
+            cli()->primary(PHP_EOL.number_format($missingCount - $remainingCount).' repair requests retired (including filtered headers).');
         }
 
         // Remove articles that exceeded max tries

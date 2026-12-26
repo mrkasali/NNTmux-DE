@@ -26,6 +26,18 @@ class MissedPartHandlerTest extends TestCase
         )');
     }
 
+    public function test_only_selected_remaining_requests_consume_one_attempt(): void
+    {
+        $handler = new MissedPartHandler;
+        $handler->addMissingParts([99, 101, 102, 103], 53);
+        $handler->addMissingParts([101], 54);
+        $handler->removeRepairedParts([102], 53);
+        self::assertSame(2, $handler->chargeSelected(53, [101, 101, 102, 103]));
+        self::assertSame([1, 2, 2], DB::table('missed_parts')->where('groups_id', 53)
+            ->orderBy('numberid')->pluck('attempts')->map(fn ($v) => (int) $v)->all());
+        self::assertSame(1, (int) DB::table('missed_parts')->where('groups_id', 54)->value('attempts'));
+    }
+
     public function test_add_missing_parts_inserts_and_increments_duplicates(): void
     {
         $handler = new MissedPartHandler(partRepairLimit: 10, partRepairMaxTries: 3);

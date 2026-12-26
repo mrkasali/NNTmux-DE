@@ -6,6 +6,7 @@ namespace App\Services\Binaries;
 
 use App\Support\SqlError;
 use App\Support\SubjectFileCounter;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -128,12 +129,44 @@ final class HeaderStorageService
      * @param  array<int, array<string, mixed>>  $headers
      * @param  array<string, mixed>  $groupMySQL
      */
+    private function coordinatedAttempt(array $headers, array $groupMySQL, bool $addToPartRepair): bool
+    {
+        // Only serialize writes for the hot group. Never hold the lock during NNTP.
+        // The normal transaction and retry path also works without advisory locks.
+        $held = false;
+        if (($groupMySQL['name'] ?? '') === 'alt.binaries.hdtv.german'
+            && getenv('NNTMUX_DE_FAST') === '1' && config('nntmux.german_video_only')
+            && in_array(DB::getDriverName(), ['mysql', 'mariadb'], true) && DB::transactionLevel() === 0) {
+            $key = 'nntmux:headers:'.(int) $groupMySQL['id'];
+            try {
+                $held = (int) DB::selectOne('SELECT GET_LOCK(?, 2) AS acquired', [$key], false)->acquired === 1;
+            } catch (\Illuminate\Database\QueryException) {
+                // Unsupported by some database proxies.
+            }
+        }
+        try {
+            return $this->storeChunkAttempt($headers, $groupMySQL, $addToPartRepair);
+        } finally {
+            if ($held) {
+                try {
+                    DB::selectOne('SELECT RELEASE_LOCK(?) AS released', [$key], false);
+                } catch (\Throwable) {
+                    DB::disconnect();
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $headers
+     * @param  array<string, mixed>  $groupMySQL
+     */
     private function storeChunk(array $headers, array $groupMySQL, bool $addToPartRepair): void
     {
         $attempt = 0;
         do {
             $failedInsertCount = \count($this->failedInserts);
-            if ($this->storeChunkAttempt($headers, $groupMySQL, $addToPartRepair)) {
+            if ($this->coordinatedAttempt($headers, $groupMySQL, $addToPartRepair)) {
                 return;
             }
 
@@ -141,6 +174,10 @@ final class HeaderStorageService
             if ($attempt >= self::LOCK_RETRY_MAX || ! $this->isTransientLockError($this->lastStorageException)) {
                 $reason = $this->isTransientLockError($this->lastStorageException)
                     ? 'Lock retries exhausted' : 'Transaction rollback';
+                $error = $this->lastStorageException;
+                if ($error instanceof \PDOException && isset($error->errorInfo[1])) {
+                    $reason .= ' DB '.(int) $error->errorInfo[1];
+                }
                 foreach ($headers as $header) {
                     if (isset($header['Number'])) {
                         $this->failureReasons[$header['Number']] = $reason;
@@ -162,7 +199,8 @@ final class HeaderStorageService
             }
 
             $this->failedInserts = array_slice($this->failedInserts, 0, $failedInsertCount);
-            usleep((min(2000, 100 * $attempt) + random_int(0, 25)) * 1000);
+            // Jitter prevents parallel workers from repeatedly retrying in lockstep.
+            usleep(random_int(25, min(750, 75 * $attempt)) * 1000);
         } while (true);
     }
 
@@ -197,7 +235,7 @@ final class HeaderStorageService
             $this->processHeaderChunk($headers, $groupMySQL, $transaction);
 
             // Flush remaining parts
-            if ($this->partHandler->hasPending()) {
+            if (! $transaction->hasErrors() && $this->partHandler->hasPending()) {
                 if (! $this->partHandler->flush()) {
                     $transaction->markError();
                 }
@@ -330,6 +368,7 @@ final class HeaderStorageService
 
             if (! $this->partHandler->addPart($binaryIds[$index], $header)) {
                 $this->markHeaderFailed($header, $transaction);
+                return;
             }
         }
 
