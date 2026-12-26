@@ -118,6 +118,9 @@ final class WantedScan extends Command
         }
         $lock = Cache::lock('de:wanted:scan'.($auto ? ':'.$scope[0] : ''), 3600);
         if (!$lock->get()) {
+            if ($gaps) {
+                \App\Support\VideoFilterStats::event('Folgenpool', 0, 'scan_busy');
+            }
             $this->warn('Wunschsuche läuft bereits');
             return $auto ? self::SUCCESS : self::FAILURE;
         }
@@ -175,8 +178,12 @@ final class WantedScan extends Command
             $groups = UsenetGroup::query()->when(!$gaps, static fn ($q) => $q->where('active', 1))
                 ->whereIn('name', $names)->get()->keyBy('name');
             $names = array_slice(array_values(array_filter($names, static fn ($name) => isset($groups[$name]))), 0, 8);
-            if ($local) {
+            $localKey = $gaps ? 'de:gaps:local:'.$cursor.':'.$scope[0] : null;
+            if ($local && (!$localKey || !Cache::has($localKey))) {
                 $this->local(array_map(static fn ($name) => $groups[$name], $names), $matcher, $local);
+                if ($localKey && $names) {
+                    Cache::put($localKey, true, 600);
+                }
                 if (!$blocks) {
                     return count($groups) ? self::SUCCESS : self::FAILURE;
                 }
@@ -190,6 +197,9 @@ final class WantedScan extends Command
                 try {
                     $guard = Cache::lock('de:wanted:worker:'.$name, 3600);
                     if (!$guard->get()) {
+                        if ($gaps) {
+                            \App\Support\VideoFilterStats::event('Episodensuche', (int) $groups[$name]->id, 'worker_busy');
+                        }
                         $this->warn('Bereits aktiv '.$name);
                         if ($auto) {
                             return self::SUCCESS;
@@ -498,7 +508,8 @@ final class WantedScan extends Command
                 if ($this->option('gaps')) {
                     $gapStats = new \App\Support\VideoFilterStats;
                     $gapStats->count('Episodensuche', (int) $group['id'], 'runs', 1);
-                    foreach (['headers', 'matching_parts', 'submitted', 'failed', 'deferred', 'open_deferred'] as $metric) {
+                    $gapStats->count('Episodensuche', (int) $group['id'], 'active_ms', max(1, (int) round((hrtime(true) - $started) / 1000000)));
+                    foreach (['headers', 'matching_parts', 'submitted', 'failed', 'deferred', 'open_deferred', 'requests'] as $metric) {
                         $gapStats->count('Episodensuche', (int) $group['id'], $metric, (int) ($stats[$metric] ?? 0));
                     }
                     $gapStats->flush();

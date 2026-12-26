@@ -8,6 +8,7 @@ use App\Models\TrendingDailyStat;
 use App\Models\UserActivityStat;
 use App\Models\UserDownload;
 use App\Models\UserRequest;
+use App\Services\Binaries\EpisodeGaps;
 use App\Services\Trending\TrendingRollupService;
 use App\Services\GermanVideoCleanup;
 use Illuminate\Support\Facades\Artisan;
@@ -77,7 +78,11 @@ if (config('nntmux.purge_inactive_users') === true) {
 }
 
 if (getenv('NNTMUX_DE_GAPS') === '1' && config('nntmux.german_video_only')) {
-    Schedule::command('de:folgen --apply --scan --tmdb')->everyFiveMinutes()->withoutOverlapping(60)->runInBackground();
+    Schedule::command('de:folgen --apply --tmdb')->everyTenMinutes()->withoutOverlapping(30)->runInBackground();
+    for ($slot = 0; $slot < EpisodeGaps::WORKERS; $slot++) {
+        Schedule::command("de:folgen --apply --scan --slot=$slot")
+            ->everyMinute()->withoutOverlapping(10)->runInBackground();
+    }
 }
 
 if (filled(config('nntmux.nzb_import_folder'))) {

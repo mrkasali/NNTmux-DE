@@ -10,6 +10,23 @@ use PHPUnit\Framework\TestCase;
 
 final class EpisodeGapsTest extends TestCase
 {
+    public function test_parallel_slots_do_not_repeat_or_omit_sources(): void
+    {
+        $groups = ['a', 'b', 'c', 'd', 'e'];
+        $select = static fn (array $sources, int $minute) => array_map(
+            static fn ($slot) => EpisodeGaps::source($sources, $slot, $minute),
+            range(0, EpisodeGaps::WORKERS - 1)
+        );
+        self::assertSame($groups, $select($groups, 123));
+        self::assertSame(['a', 'b', null, null, null], $select(['a', 'b', 'a'], 0));
+        self::assertSame([null, null, null, null, null], $select([], 1));
+        self::assertNull(EpisodeGaps::source($groups, 5, 0));
+        self::assertNull(EpisodeGaps::source($groups, -1, 0));
+        $more = [...$groups, 'f', 'g'];
+        self::assertSame($groups, $select($more, 0));
+        self::assertSame(['f', 'g', 'c', 'd', 'e'], $select($more, 1));
+    }
+
     private function row(string $number): array
     {
         return ['nzbstatus' => 1, 'categories_id' => 5040, 'size' => 350000000, 'totalpart' => 2,
@@ -33,7 +50,10 @@ final class EpisodeGapsTest extends TestCase
         self::assertNotNull($matcher->candidate('alt.binaries.demo', 'Beispiel.S02E05.German.1080p.mkv'));
         self::assertNull($matcher->candidate('alt.binaries.demo', 'Beispiel.S02E05.English.1080p.mkv'));
         self::assertNull($matcher->candidate('alt.binaries.demo', 'Beispiel.S02E04.German.1080p.mkv'));
+        self::assertSame(0, $gaps->filled($plan['wishes']));
+        self::assertSame(0, (new EpisodeGaps)->filled($plan['wishes']));
         $gaps->observe($this->row('S02E05'));
+        self::assertSame(1, $gaps->filled($plan['wishes']));
         self::assertSame([], $gaps->plan()['wishes']);
     }
 
@@ -45,6 +65,8 @@ final class EpisodeGapsTest extends TestCase
         $plan = $gaps->plan(static fn (int $id, string $title, int $season) => $id === 42 && $season === 1 ? [1, 2, 3, 3] : []);
         self::assertSame(['beispiel' => 2], $plan['counts']);
         $gaps->observe(['tmdb' => 43] + $this->row('S01E04'));
+        $gaps->observe(['tmdb' => 43] + $this->row('S01E03'));
+        self::assertSame(0, $gaps->filled($plan['wishes']));
         self::assertSame([], $gaps->plan()['wishes']);
         self::assertSame(1, $gaps->plan()['skipped']);
     }

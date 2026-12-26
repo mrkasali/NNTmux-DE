@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Services\Binaries\EpisodeGaps;
+use App\Services\Binaries\WantedPace;
 use App\Services\Binaries\WantedQueue;
 use App\Services\Search\Support\ReleaseIndexProjection;
 use App\Services\TmdbClient;
+use App\Support\VideoFilterStats;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Cache;
 use Throwable;
@@ -15,7 +17,8 @@ use Throwable;
 final class EpisodeGapScan extends Command
 {
     protected $signature = 'de:folgen {--apply : Suchplan aktualisieren} {--tmdb : Verknüpfte Staffeln prüfen}
-        {--scan : Eine Quellgruppe gezielt prüfen} {--refresh : Plan sofort neu berechnen}';
+        {--scan : Eine Quellgruppe gezielt prüfen} {--refresh : Plan sofort neu berechnen}
+        {--slot= : Unabhängiger Suchprozess 0 bis 4, nur mit vorhandenem Plan}';
 
     protected $description = 'Serienlücken aus dem deutschen Bestand ermitteln und gezielt suchen';
 
@@ -61,6 +64,34 @@ final class EpisodeGapScan extends Command
             return self::FAILURE;
         }
         $this->remaining = 32;
+        $slot = $this->option('slot');
+        if ($slot !== null) {
+            if (! $this->option('scan') || $this->option('refresh') || ! ctype_digit((string) $slot)
+                || (int) $slot >= EpisodeGaps::WORKERS) {
+                return self::FAILURE;
+            }
+            // Only the planner queries the full catalog and TMDB, even on a cold start.
+            $cached = Cache::get(EpisodeGaps::KEY);
+            if (! $cached) {
+                VideoFilterStats::event('Folgenpool', (int) $slot, 'no_plan');
+
+                return self::SUCCESS;
+            }
+            $source = EpisodeGaps::source(array_keys($cached['sources']), (int) $slot, intdiv(time(), 60));
+            if ($source === null) {
+                return self::SUCCESS;
+            }
+            if (WantedPace::enabled() && (WantedPace::state($source)['pause'] ?? 0) > time()) {
+                VideoFilterStats::event('Folgenpool', (int) $slot, 'cooldown');
+
+                return self::SUCCESS;
+            }
+            VideoFilterStats::event('Folgenpool', (int) $slot, 'started');
+            $result = $this->scanSource($source);
+            VideoFilterStats::event('Folgenpool', (int) $slot, $result === self::SUCCESS ? 'finished' : 'error');
+
+            return $result;
+        }
         $plan = $this->option('scan') && ! $this->option('refresh') ? Cache::get(EpisodeGaps::KEY) : null;
         if (! $plan) {
             $gaps = new EpisodeGaps;
@@ -73,7 +104,11 @@ final class EpisodeGapScan extends Command
             $plan = $gaps->plan($this->option('tmdb') ? $this->aired(...) : null);
             $plan['checked'] = $checked;
             if ($this->option('apply')) {
+                $previous = Cache::get(EpisodeGaps::KEY, [])['wishes'] ?? [];
+                $filled = $gaps->filled($previous);
                 Cache::put(EpisodeGaps::KEY, $plan, 1800);
+                VideoFilterStats::event('Folgenpool', 0, 'filled', $filled);
+                $this->line(json_encode(['previous' => count($previous), 'filled' => $filled], JSON_THROW_ON_ERROR));
             }
         }
         $groups = array_keys($plan['sources']);
@@ -88,6 +123,11 @@ final class EpisodeGapScan extends Command
         $group = $rotation[$index % count($rotation)];
         Cache::put('de:gaps:position', $index + 1, 86400);
 
+        return $this->scanSource($group);
+    }
+
+    private function scanSource(string $group): int
+    {
         return $this->call('de:wunsch', ['--gaps' => true, '--group' => [$group], '--local' => 10000,
             '--days' => '90', '--blocks' => 4, '--auto' => true, '--resume' => true, '--apply' => true]);
     }

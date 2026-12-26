@@ -11,6 +11,23 @@ final class EpisodeGaps
 {
     public const KEY = 'de:episode-gaps:v1';
 
+    public const WORKERS = 5;
+
+    /** Each scheduled process owns one lane. Extra sources rotate within that lane. */
+    public static function source(array $groups, int $slot, int $minute): ?string
+    {
+        if ($slot < 0 || $slot >= self::WORKERS || $minute < 0) {
+            return null;
+        }
+        $groups = array_values(array_unique($groups));
+        if (! isset($groups[$slot])) {
+            return null;
+        }
+        $count = intdiv(count($groups) - 1 - $slot, self::WORKERS) + 1;
+
+        return $groups[$slot + ($minute % $count) * self::WORKERS];
+    }
+
     private array $shows = [];
 
     public static function title(string $value): string
@@ -66,6 +83,21 @@ final class EpisodeGaps
         if ((int) ($row['tmdb'] ?? 0) > 0) {
             $this->shows[$title]['ids'][(int) $row['tmdb']] = true;
         }
+    }
+
+    /** A removed wish alone is not evidence that an episode arrived. */
+    public function filled(array $previous): int
+    {
+        $count = 0;
+        foreach ($previous as $wish) {
+            $show = $this->shows[$wish['titles'][0]] ?? [];
+            if (isset($show['episodes'][$wish['season']][$wish['episode']])
+                && count($show['ids'] ?? []) <= 1 && count($show['years'] ?? []) <= 1) {
+                $count++;
+            }
+        }
+
+        return $count;
     }
 
     /** The optional resolver returns aired episode numbers for a verified show and season. */
