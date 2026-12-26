@@ -42,11 +42,33 @@ final class GroupYield
         return $rows;
     }
 
-    /** Leave capacity for backfill and at least one post-processing connection.
-     * Never lower an existing setting or raise the provider connection limit. */
+    /** Both runners must derive their shares from the same configured values.
+     * Only spend spare connections. Preserve explicit operator settings. */
+    public static function workerPlan(int $headers, int $backfill, int $connections): array
+    {
+        $headers = max(1, $headers);
+        $backfill = max(1, $backfill);
+        $spare = max(0, $connections - $headers - $backfill - 1);
+        // Grow both pools, starting with the live feed. One job per backfill group.
+        foreach (['headers', 'headers', 'backfill', 'headers', 'backfill', 'headers'] as $pool) {
+            if ($spare === 0) {
+                break;
+            }
+            if ($pool === 'headers' && $headers < 5) {
+                $headers++;
+                $spare--;
+            } elseif ($pool === 'backfill' && $backfill < 3) {
+                $backfill++;
+                $spare--;
+            }
+        }
+
+        return ['headers' => $headers, 'backfill' => $backfill];
+    }
+
     public static function headerWorkers(int $current, int $backfill, int $connections): int
     {
-        return max(1, $current, min(3, $connections - max(1, $backfill) - 1));
+        return self::workerPlan($current, $backfill, $connections)['headers'];
     }
 
     /** Read-only. Include file-only matches, without logging headers or poster identities. */

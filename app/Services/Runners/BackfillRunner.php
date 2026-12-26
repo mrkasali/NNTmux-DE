@@ -6,6 +6,7 @@ namespace App\Services\Runners;
 
 use App\Services\Backfill\GroupBackfillWindow;
 use App\Services\Configuration\ConfigurationProvider;
+use App\Services\Yenc\GroupYield;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -180,6 +181,13 @@ class BackfillRunner extends BaseRunner
     {
         $settings = app(ConfigurationProvider::class)->ingestion();
         $threads = max(1, (int) $settings->backfillThreads);
+        $configuredThreads = $threads;
+        if (config('nntmux.german_video_only') && getenv('NNTMUX_DE_FAST') === '1') {
+            $server = config('nntmux_nntp.use_alternate_nntp_server') ? 'alternate' : 'main';
+            $threads = GroupYield::workerPlan(
+                (int) $settings->binaryThreads, $configuredThreads, (int) config("nntmux_nntp.{$server}_nntp_connections")
+            )['backfill'];
+        }
         $quantity = $limit > 0 ? $limit : max(1, (int) $settings->backfillQuantity);
         $eligible = DB::table('usenet_groups')->where('active', 1)->where('backfill', 1)
             ->where('first_record', '>', 0)->where('backfill_target', '>', 0)
@@ -191,7 +199,8 @@ class BackfillRunner extends BaseRunner
         if (config('nntmux.german_video_only')) {
             $names = \App\Services\Yenc\GroupYield::prioritize($names);
         }
-        $budget = $quantity * ($safe ? $threads : count($names));
+        // Concurrency changes scheduling only, never the requested article budget.
+        $budget = $quantity * ($safe ? $configuredThreads : count($names));
         $commands = [];
         foreach (GroupBackfillWindow::distribute($names, $budget) as $name => $amount) {
             $commands[$name] = $safe
