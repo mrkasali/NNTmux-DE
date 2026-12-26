@@ -189,7 +189,7 @@ final class WantedHistory
             Cache::put('de:wanted:rotation', $next, 86400);
             foreach ($selected as $name) {
                 $jobs['wanted:'.$name] = [PHP_BINARY, base_path('artisan'), 'de:wunsch', '--auto',
-                    '--group='.$name, '--blocks=6', '--days=90', '--resume', '--apply'];
+                    '--group='.$name, WantedPace::enabled() ? '--blocks=12' : '--blocks=6', '--days=90', '--resume', '--apply'];
             }
             return $jobs;
         } catch (Throwable) {

@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace App\Services\Yenc;
 
 use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler};
+use App\Services\Binaries\BinaryHandler;
+use App\Services\CollectionsCleaningService;
+use App\Support\SubjectFileCounter;
 use Illuminate\Support\Facades\DB;
 
 /** Recheck cached collisions. A verified alternate file gets its own collection.
@@ -37,6 +40,31 @@ final class TvConflictRepair
         return $result;
     }
 
+    /** Recheck a journal source by primary key, including normalized cross-post membership.
+     * A shared collection is insufficient without matching collection and binary hashes. */
+    public static function sourceStatus(int $gid, array $record, ?object $file, string $subject,
+        string $collectionHash, string $binaryHash, bool $member): string
+    {
+        if (!$file || (int) $file->id !== $record[0]) {
+            return 'h_source_gone';
+        }
+        if ((int) $file->groups_id !== $gid && !$member) {
+            return 'h_wrong_group';
+        }
+        if ($file->collectionhash !== $collectionHash) {
+            return 'h_collection';
+        }
+        if ($file->binaryhash !== $binaryHash) {
+            return 'h_identity';
+        }
+        return match (TvConflicts::compare($record, $file, $subject)) {
+            'same_file_number_different_subject', 'same_subject_different_total' => 'ok',
+            'database_changed' => 'h_db_total',
+            'overview_changed' => 'h_counter',
+            default => 'h_subject',
+        };
+    }
+
     public function run(array $group, array $records, array $overview, bool $apply): array
     {
         $this->results = [];
@@ -50,16 +78,52 @@ final class TvConflictRepair
         $headers = $conflicts = $keys = [];
         $stats = ['requested'=>count($records), 'verified'=>0, 'already_present'=>0, 'written'=>0];
         $files = DB::table('binaries as b')->join('collections as c', 'c.id', '=', 'b.collections_id')
-            ->whereIn('b.id', array_unique(array_column($records, 0)))->where('c.groups_id', $id)
-            ->get(['b.id','b.name','b.totalparts','b.filenumber'])->keyBy('id');
+            ->whereIn('b.id', array_unique(array_column($records, 0)))
+            ->get(['b.id','b.name','b.totalparts','b.filenumber','b.binaryhash','b.collections_id',
+                'c.groups_id','c.collectionhash'])->keyBy('id');
+        $shared = [];
+        foreach ($files as $file) {
+            if ((int) $file->groups_id !== $id) {
+                $shared[$file->collections_id] = true;
+            }
+        }
+        $members = $shared ? array_fill_keys(DB::table('collection_groups')->whereIn('collections_id', array_keys($shared))
+            ->where('group_name', $name)->pluck('collections_id')->all(), true) : [];
+        $cleaner = new CollectionsCleaningService;
+        $clean = [];
+        foreach ($overview as $row) {
+            if (isset($records[$row['Number']])) {
+                $this->results[$row['Number']] = 'h_filtered';
+            }
+        }
         foreach ($parser->parse($overview, $name)['headers'] as $header) {
             $n = (int) $header['Number'];
             $record = $records[$n] ?? null;
-            if (!$record || PartHandler::validationError($header) !== null || !$owner->isOwnedBy($header, $name)
-                || !preg_match('/\A(?:<[^<>\s@]+@[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+)\z/', trim($header['Message-ID']))
-                || !ConflictJournal::accepts($record, $files[$record[0]] ?? null, $header['Subject'])) {
+            if (!$record) {
                 continue;
             }
+            if (PartHandler::validationError($header) !== null
+                || !preg_match('/\A(?:<[^<>\s@]+@[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+)\z/', trim($header['Message-ID']))) {
+                $this->results[$n] = 'h_invalid';
+                continue;
+            }
+            if (!$owner->isOwnedBy($header, $name)) {
+                $this->results[$n] = 'h_crosspost';
+                continue;
+            }
+            $subject = $header['matches'][1];
+            $counter = SubjectFileCounter::parse($subject);
+            $base = $clean[$subject] ??= $cleaner->collectionsCleaner($subject, $name)['name'];
+            $file = $files[$record[0]] ?? null;
+            $reason = self::sourceStatus($id, $record, $file, $header['Subject'],
+                sha1($base.($counter['totalfiles'] ?? 0), true),
+                hex2bin(BinaryHandler::identityHash($header, (int) ($counter['filenumber'] ?? 0))),
+                $file && isset($members[$file->collections_id]));
+            if ($reason !== 'ok') {
+                $this->results[$n] = $reason;
+                continue;
+            }
+            unset($this->results[$n]);
             $conflicts[$n] = [$n, ...$record];
             $headers[$n] = $header;
         }

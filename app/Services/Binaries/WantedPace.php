@@ -56,7 +56,7 @@ final class WantedPace
         Cache::put('de:wanted:pace:'.$group, self::advance($state, $peakMs, $failed, time()), 21600);
     }
 
-    /** One slow lane per pool. Rotate slow groups separately to avoid starvation. */
+    /** Keep fast groups first. Use a second idle slot for a slow group when available. */
     public static function select(array $names, array $states, array $busy, int $slots, int $turn, int $slowTurn, int $now): array
     {
         $fast = $slow = [];
@@ -73,7 +73,8 @@ final class WantedPace
         $occupied = array_filter($busy, static fn ($g) => ($states[$g]['level'] ?? 0) > 0);
         $reserve = !$occupied && $slow && $slots > 0 && ($slots > 1 || !$fast || ($turn % 3 === 2));
         $normal = WantedHistory::rotate($fast, $turn, $slots - (int) $reserve);
-        $probe = $reserve ? WantedHistory::rotate($slow, $slowTurn, 1) : [];
+        $available = $reserve ? min(2, $slots - count($normal)) : (int) (!$fast && $slots > 0 && count($occupied) === 1);
+        $probe = WantedHistory::rotate($slow, $slowTurn, $available);
         return [[...$normal, ...$probe], $turn + max(1, count($normal)), $slowTurn + count($probe)];
     }
 

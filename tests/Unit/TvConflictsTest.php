@@ -147,6 +147,48 @@ final class TvConflictsTest extends TestCase
         self::assertFalse(ConflictJournal::accepts([1,9,2,7], $file, 'Other yEnc (2/7)'));
     }
 
+    public function test_primary_and_normalized_membership_require_the_same_exact_source(): void
+    {
+        $file = (object) ['id'=>27, 'groups_id'=>53, 'name'=>'Series yEnc', 'filenumber'=>0,
+            'collectionhash'=>'c', 'binaryhash'=>'b', 'totalparts'=>9];
+        $status = static fn ($gid, $source, $member = false, $subject = 'Series yEnc (2/7)') =>
+            TvConflictRepair::sourceStatus($gid, [27,9,2,7], $source, $subject, 'c', 'b', $member);
+        self::assertSame('ok', $status(53, $file));
+        self::assertSame('h_wrong_group', $status(273, $file));
+        self::assertSame('ok', $status(273, $file, true));
+        self::assertSame('h_source_gone', $status(53, null));
+        self::assertSame('h_counter', $status(53, $file, true, 'Series yEnc (3/7)'));
+        self::assertSame('h_subject', $status(53, $file, true, 'Other yEnc (2/7)'));
+        foreach (['id'=>'h_source_gone','collectionhash'=>'h_collection','binaryhash'=>'h_identity','totalparts'=>'h_db_total'] as $field=>$reason) {
+            $other = clone $file;
+            $other->$field = 99;
+            self::assertSame($reason, $status(273, $other, true));
+            self::assertSame($reason, ConflictJournal::outcome($reason, 1)['state']);
+        }
+    }
+
+    public function test_adaptive_ranges_stay_contiguous_and_bounded(): void
+    {
+        $width = 500;
+        $cursor = 6000000000;
+        foreach ([100, 110, 1500, 4000, 5000, 9000, 12000] as $i=>$ms) {
+            $width = ConflictJournal::nextWidth($width, $ms);
+            self::assertSame([1000,2000,2000,1000,500,250,250][$i], $width);
+            [$lo, $hi] = ConflictJournal::window(1, 6000000000, $cursor, $width);
+            self::assertSame($cursor, $hi);
+            self::assertSame($width, $hi - $lo + 1);
+            $cursor = $lo - 1;
+        }
+    }
+
+    public function test_writer_coordination_is_limited_to_the_two_hdtv_groups(): void
+    {
+        foreach (['alt.binaries.hdtv', 'alt.binaries.hdtv.german'] as $name) {
+            self::assertTrue(\App\Services\Binaries\HeaderStorageService::coordinateGroup($name));
+        }
+        self::assertFalse(\App\Services\Binaries\HeaderStorageService::coordinateGroup('alt.binaries.tv.german'));
+    }
+
     public function test_events_are_not_files(): void
     {
         [$rows, $stats] = TvConflicts::parse(['6000000002:4:5:2:7','6000000001:4:5:1:7',

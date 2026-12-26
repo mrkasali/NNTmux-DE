@@ -77,12 +77,20 @@ final class ConflictJournal
         return $count;
     }
 
-    public static function window(int $low, int $high, int $position): ?array
+    public static function window(int $low, int $high, int $position, int $width = 1000): ?array
     {
         if ($low < 1 || $position < $low || $position > $high) {
             return null;
         }
-        return [max($low, $position - 999), $position];
+        return [max($low, $position - min(2000, max(1, $width)) + 1), $position];
+    }
+
+    public static function nextWidth(int $width, int $ms): int
+    {
+        if ($ms >= 2500) {
+            return max(250, intdiv($width, 2));
+        }
+        return $ms < 700 ? min(2000, 2 * $width) : $width;
     }
 
     public static function overview(array $rows, int $low, int $high): array
@@ -171,7 +179,7 @@ final class ConflictJournal
             }
         }
         $stats = ['imported'=>self::save($gid, $seed, 'redis'), 'reconstructed'=>0, 'headers'=>0];
-        $legacy = DB::table(self::TABLE)->where('gid', $gid)->where('state', 'unverified')
+        $legacy = DB::table(self::TABLE)->where('gid', $gid)->whereIn('state', $diagnose ? ['changed','unverified'] : ['unverified'])
             ->orderBy('id')->limit($diagnose ? RepairBatch::LIMIT : 48)->get();
         $stats['legacy_selected'] = count($legacy);
         if (!count($legacy) && ($diagnose || ($cursor->position < $cursor->low
@@ -180,8 +188,11 @@ final class ConflictJournal
         }
         $client = new NNTPService;
         $client->limitWantedOverview(WantedPace::IDLE);
-        $fetch = static function (int $lo, int $hi) use ($client): array {
+        $stats['overview_ms'] = 0;
+        $fetch = static function (int $lo, int $hi) use ($client, &$stats): array {
+            $started = hrtime(true);
             $rows = WantedPace::network(static fn () => $client->wantedOverview("$lo-$hi"));
+            $stats['overview_ms'] += (int) ((hrtime(true)-$started)/1000000);
             if (!is_array($rows)) {
                 throw new \RuntimeException('XOVER');
             }
@@ -199,13 +210,18 @@ final class ConflictJournal
             $backlog = DB::table(self::TABLE)->where('gid', $gid)->where('state', 'pending')
                 ->offset(199)->first(['id']);
             $blocks = $backlog ? 1 : ($initialize ? 8 : 3);
+            // Fast contiguous history can use larger ranges. Keep candidate checks small.
+            $width = $groupName === 'alt.binaries.tv.german' ? 500 : ($backlog ? 1000 : 2000);
             for ($i = 0; !$diagnose && $i < $blocks && hrtime(true)-$start < 10000000000; $i++) {
-                $window = self::window((int) $cursor->low, (int) $cursor->high, (int) $cursor->position);
+                $window = self::window((int) $cursor->low, (int) $cursor->high, (int) $cursor->position, $width);
                 if (!$window) {
                     break;
                 }
                 [$lo, $hi] = $window;
+                $before = $stats['overview_ms'];
                 $rows = $fetch($lo, $hi);
+                $ms = $stats['overview_ms'] - $before;
+                $width = self::nextWidth($width, $ms);
                 if (!$rows) {
                     $stats['empty_windows'] = ($stats['empty_windows'] ?? 0) + 1;
                 }
@@ -270,8 +286,8 @@ final class ConflictJournal
         }
 
         if ($requested) {
-            $current = self::find($gid, $groupName, $overview);
-            $eligible = array_filter($requested, static fn ($r, $n) => ($current[$n] ?? null) === $r, ARRAY_FILTER_USE_BOTH);
+            // Validate these known IDs once in the repair service. Replay still discovers by hash.
+            $eligible = array_intersect_key($requested, $overview);
             $repair = new TvConflictRepair;
             if ($eligible) {
                 $stats['repair'] = $repair->run(['id'=>$gid, 'name'=>$groupName], $eligible,
@@ -284,7 +300,10 @@ final class ConflictJournal
                     continue; // Preserve the original queue and attempt count.
                 }
                 $state = self::outcome($reason, (int) $ids[$n]->attempts);
-                if ($ids[$n]->state === 'unverified') {
+                if (str_starts_with($reason, 'h_') || $reason === 'missing') {
+                    $stats['header_reasons'][$reason] = ($stats['header_reasons'][$reason] ?? 0) + 1;
+                }
+                if (in_array($ids[$n]->state, ['unverified', 'changed'], true)) {
                     $label = $state['state'];
                     $stats['legacy_results'][$label] = ($stats['legacy_results'][$label] ?? 0) + 1;
                 }
@@ -307,7 +326,7 @@ final class ConflictJournal
         if ($reason === 'Prueflimit') {
             return ['state'=>'pending','attempts'=>$attempts];
         }
-        if (preg_match('/\Ay_[a-z_]{1,14}\z/', $reason)) {
+        if (preg_match('/\A[hy]_[a-z_]{1,14}\z/', $reason)) {
             return ['state'=>$reason, 'attempts'=>$attempts + 1];
         }
         $state = match ($reason) {

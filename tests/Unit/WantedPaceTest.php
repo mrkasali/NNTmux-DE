@@ -39,6 +39,16 @@ final class WantedPaceTest extends TestCase
         self::assertSame([], WantedPace::select($names, $states, [], 0, 0, 0, 300)[0]);
     }
 
+    public function test_spare_capacity_can_probe_two_slow_groups_but_never_a_paused_one(): void
+    {
+        $states = ['a'=>['level'=>3], 'b'=>['level'=>2], 'c'=>['pause'=>400], 'd'=>['level'=>1]];
+        $names = array_keys($states);
+        self::assertSame(['a','b'], WantedPace::select($names, $states, [], 3, 0, 0, 10)[0]);
+        self::assertSame(['b'], WantedPace::select($names, $states, ['a'], 2, 0, 0, 10)[0]);
+        self::assertSame([], WantedPace::select($names, $states, ['a','b'], 2, 0, 0, 10)[0]);
+        self::assertSame(['e','a','b'], WantedPace::select([...$names,'e'], $states, [], 3, 0, 0, 10)[0]);
+    }
+
     public function test_network_guard_preserves_result_and_exception(): void
     {
         self::assertSame(17, WantedPace::network(static fn () => 17));

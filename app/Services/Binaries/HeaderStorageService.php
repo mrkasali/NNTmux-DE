@@ -19,6 +19,13 @@ final class HeaderStorageService
 {
     private const int LOCK_RETRY_MAX = 10;
 
+    private bool $busyWriter = false;
+
+    public static function coordinateGroup(string $name): bool
+    {
+        return in_array($name, ['alt.binaries.hdtv', 'alt.binaries.hdtv.german'], true);
+    }
+
     private CollectionHandler $collectionHandler;
 
     private BinaryHandler $binaryHandler;
@@ -143,15 +150,22 @@ final class HeaderStorageService
      */
     private function coordinatedAttempt(array $headers, array $groupMySQL, bool $addToPartRepair): bool
     {
-        // Only serialize writes for the hot group. Never hold the lock during NNTP.
+        $this->busyWriter = false;
+        // Only serialize writes within each hot group. Never hold the lock during NNTP.
         // The normal transaction and retry path also works without advisory locks.
         $held = false;
-        if (($groupMySQL['name'] ?? '') === 'alt.binaries.hdtv.german'
+        if (self::coordinateGroup((string) ($groupMySQL['name'] ?? ''))
             && getenv('NNTMUX_DE_FAST') === '1' && config('nntmux.german_video_only')
             && in_array(DB::getDriverName(), ['mysql', 'mariadb'], true) && DB::transactionLevel() === 0) {
             $key = 'nntmux:headers:'.(int) $groupMySQL['id'];
             try {
-                $held = (int) DB::selectOne('SELECT GET_LOCK(?, 2) AS acquired', [$key], false)->acquired === 1;
+                $acquired = DB::selectOne('SELECT GET_LOCK(?, 1) AS acquired', [$key], false)->acquired;
+                $held = (int) $acquired === 1;
+                if ($acquired !== null && (int) $acquired === 0) {
+                    $this->lastStorageException = null;
+                    $this->busyWriter = true;
+                    return false;
+                }
             } catch (\Illuminate\Database\QueryException) {
                 // Unsupported by some database proxies.
             }
@@ -183,7 +197,14 @@ final class HeaderStorageService
             }
 
             $attempt++;
-            if ($attempt >= self::LOCK_RETRY_MAX || ! $this->isTransientLockError($this->lastStorageException)) {
+            if ($this->busyWriter && $attempt >= self::LOCK_RETRY_MAX) {
+                foreach ($headers as $header) {
+                    $this->failedInserts[] = $header['Number'];
+                    $this->failureReasons[$header['Number']] = 'Writer lock timeout';
+                }
+                return;
+            }
+            if ($attempt >= self::LOCK_RETRY_MAX || (!$this->busyWriter && !$this->isTransientLockError($this->lastStorageException))) {
                 $reason = $this->isTransientLockError($this->lastStorageException)
                     ? 'Lock retries exhausted' : 'Transaction rollback';
                 $error = $this->lastStorageException;
@@ -210,6 +231,10 @@ final class HeaderStorageService
                 return;
             }
 
+            if (getenv('NNTMUX_DE_FAST') === '1' && config('nntmux.german_video_only')) {
+                \App\Support\VideoFilterStats::event('DB-Retry', (int) $groupMySQL['id'],
+                    $this->busyWriter ? 'writer_busy' : 'transaction_retry');
+            }
             $this->failedInserts = array_slice($this->failedInserts, 0, $failedInsertCount);
             // Jitter prevents parallel workers from repeatedly retrying in lockstep.
             usleep(random_int(25, min(750, 75 * $attempt)) * 1000);

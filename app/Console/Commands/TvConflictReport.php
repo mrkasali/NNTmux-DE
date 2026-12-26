@@ -93,14 +93,31 @@ final class TvConflictReport extends Command
         }
         if ($this->option('journal')) {
             $start = hrtime(true);
-            $result = ConflictJournal::run($id, (bool) $this->option('initialize'), (bool) $this->option('diagnose'), $group);
+            \App\Support\VideoFilterStats::event('TV-Lauf', $id, 'started');
+            try {
+                $result = ConflictJournal::run($id, (bool) $this->option('initialize'), (bool) $this->option('diagnose'), $group);
+            } catch (\Throwable $error) {
+                $category = match (true) {
+                    $error instanceof \PDOException => 'database',
+                    $error->getMessage() === 'NNTP overview deadline' => 'timeout',
+                    in_array($error->getMessage(), ['NNTP', 'XOVER', 'Ambiguous overview'], true) => 'overview',
+                    default => 'other',
+                };
+                \App\Support\VideoFilterStats::event('TV-Lauf', $id, $category);
+                $this->error('TV-Journal '.$group.' '.$category);
+                return self::FAILURE;
+            }
             $result['group'] = $group;
             $result['elapsed_ms'] = (int) ((hrtime(true)-$start)/1000000);
             $this->line('TV-Journal '.json_encode($result, JSON_THROW_ON_ERROR));
             $stats = new \App\Support\VideoFilterStats;
             $stats->count('TV-Journal', $id, 'runs');
-            foreach (['headers','imported','reconstructed','elapsed_ms'] as $metric) {
-                $stats->count('TV-Journal', $id, $metric, $result[$metric]);
+            $stats->count('TV-Lauf', $id, 'completed');
+            foreach ($result['header_reasons'] ?? [] as $code => $amount) {
+                $stats->count('TV-Header', $id, $code, $amount);
+            }
+            foreach (['headers','imported','reconstructed','elapsed_ms','overview_ms'] as $metric) {
+                $stats->count('TV-Journal', $id, $metric, $result[$metric] ?? 0);
             }
             foreach (['requested','verified','written','already_present','ambiguous','unconfirmed'] as $metric) {
                 $stats->count('TV-Journal', $id, $metric, $result['repair'][$metric] ?? 0);
