@@ -14,6 +14,41 @@ use Illuminate\Support\Facades\DB;
 
 final class GroupYield
 {
+    /** Small installations can query just the configured groups. A failed
+     * GROUP response falls back to the full catalog, never a partial snapshot. */
+    public static function activeRanges(object $client, array $names): ?array
+    {
+        if (! $names || count($names) > 32) {
+            return null;
+        }
+        $rows = [];
+        foreach ($names as $name) {
+            if (! preg_match('/\A[a-z0-9._+-]+\z/i', $name)) {
+                return null;
+            }
+            try {
+                $row = $client->selectGroup($name);
+            } catch (\Exception) {
+                return null;
+            }
+            if (! is_array($row) || ! isset($row['first'], $row['last'])
+                || ! ctype_digit((string) $row['first']) || ! ctype_digit((string) $row['last'])
+                || (isset($row['group']) && $row['group'] !== $name)) {
+                return null;
+            }
+            $rows[] = ['name' => $name, 'first_record' => (int) $row['first'], 'last_record' => (int) $row['last']];
+        }
+
+        return $rows;
+    }
+
+    /** Leave capacity for backfill and at least one post-processing connection.
+     * Never lower an existing setting or raise the provider connection limit. */
+    public static function headerWorkers(int $current, int $backfill, int $connections): int
+    {
+        return max(1, $current, min(3, $connections - max(1, $backfill) - 1));
+    }
+
     /** Read-only. Include file-only matches, without logging headers or poster identities. */
     public static function seriesReport(): iterable
     {
@@ -63,6 +98,28 @@ final class GroupYield
             'subject_hint' => GermanVideo::titleDecision($category, $subject, ''), 'file_hints' => $hints];
     }
 
+    /** Preserve job IDs and order within a group, but start each group's first
+     * job before dispatching the second range of a busy group.
+     * @param array<int,string> $jobs
+     * @param array<int,string> $owners
+     * @return array<int,string>
+     */
+    public static function interleave(array $jobs, array $owners): array
+    {
+        $rounds = $next = $result = [];
+        foreach ($jobs as $id => $job) {
+            $group = $owners[$id];
+            $round = $next[$group] ?? 0;
+            $rounds[$round][$id] = $job;
+            $next[$group] = $round + 1;
+        }
+        foreach ($rounds as $round) {
+            $result += $round;
+        }
+
+        return $result;
+    }
+
     /** Stable order within tiers, with no change to the allocation per group. */
     public static function prioritize(array $groups): array
     {
@@ -70,6 +127,7 @@ final class GroupYield
             $name = is_string($row) ? $row : ($row->name ?? $row->groupname);
 
             return match ($name) {
+                'alt.binaries.tv.german', 'alt.binaries.tv.deutsch', 'alt.binaries.tv-german' => -1,
                 'alt.binaries.hdtv.german', 'alt.binaries.barbarella', 'alt.binaries.illuminaten' => 0,
                 'alt.binaries.u4e' => 2,
                 default => 1,

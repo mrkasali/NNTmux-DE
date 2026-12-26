@@ -73,7 +73,14 @@ class BinariesRunner extends BaseRunner
             $maxMessages = $defaultMaxMessages;
         }
 
-        $maxProcesses = (int) app(ConfigurationProvider::class)->ingestion()->binaryThreads;
+        $settings = app(ConfigurationProvider::class)->ingestion();
+        $maxProcesses = (int) $settings->binaryThreads;
+        if (config('nntmux.german_video_only') && getenv('NNTMUX_DE_FAST') === '1') {
+            $server = config('nntmux_nntp.use_alternate_nntp_server') ? 'alternate' : 'main';
+            $maxProcesses = \App\Services\Yenc\GroupYield::headerWorkers(
+                $maxProcesses, $settings->backfillThreads, (int) config("nntmux_nntp.{$server}_nntp_connections")
+            );
+        }
 
         $groups = DB::select(
             '
@@ -95,7 +102,9 @@ class BinariesRunner extends BaseRunner
 
         $i = 1;
         $queues = [];
+        $owners = [];
         foreach ($groups as $group) {
+            $firstJob = $i;
             if ((int) $group->our_last === 0) {
                 $queues[$i] = sprintf('update_group_headers  %s', $group->groupname);
                 $i++;
@@ -115,12 +124,18 @@ class BinariesRunner extends BaseRunner
                     }
                     if ($remaining > 0) {
                         $start = $group->our_last + $getEach * $maxMessages + 1;
-                        $end = $start + $remaining;
+                        $end = $start + $remaining - 1;
                         $queues[$i] = sprintf('get_range  binaries  %s  %s  %s  %s', $group->groupname, $start, $end, $i);
                         $i++;
                     }
                 }
             }
+            for ($id = $firstJob; $id < $i; $id++) {
+                $owners[$id] = $group->groupname;
+            }
+        }
+        if (config('nntmux.german_video_only')) {
+            $queues = \App\Services\Yenc\GroupYield::interleave($queues, $owners);
         }
 
         // Streaming mode

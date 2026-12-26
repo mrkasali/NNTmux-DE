@@ -10,6 +10,40 @@ use PHPUnit\Framework\TestCase;
 
 final class GroupSurveyTest extends TestCase
 {
+    public function test_small_catalog_uses_only_complete_group_responses(): void
+    {
+        $client = new class {
+            public function selectGroup($name)
+            {
+                return $name === 'missing' ? false : ['first' => '1', 'last' => '5000000000', 'group' => $name];
+            }
+        };
+        self::assertSame([['name' => 'tv', 'first_record' => 1, 'last_record' => 5000000000]], GroupYield::activeRanges($client, ['tv']));
+        self::assertNull(GroupYield::activeRanges($client, ['tv', 'missing']));
+        self::assertNull(GroupYield::activeRanges($client, ["tv\n"]));
+        self::assertNull(GroupYield::activeRanges($client, array_fill(0, 33, 'tv')));
+        self::assertNull(GroupYield::activeRanges($client, []));
+    }
+
+    public function test_interleave_gives_each_group_a_turn_without_reordering_its_ranges(): void
+    {
+        $jobs = [1 => 'repair', 2 => 'first', 3 => 'second', 4 => 'new', 5 => 'other', 6 => 'later'];
+        $owners = [1 => 'a', 2 => 'a', 3 => 'a', 4 => 'b', 5 => 'c', 6 => 'c'];
+        self::assertSame([1 => 'repair', 4 => 'new', 5 => 'other', 2 => 'first', 6 => 'later', 3 => 'second'],
+            GroupYield::interleave($jobs, $owners));
+        self::assertSame([], GroupYield::interleave([], []));
+        self::assertSame(['alt.binaries.tv.german', 'alt.binaries.hdtv.german', 'other'],
+            GroupYield::prioritize(['other', 'alt.binaries.hdtv.german', 'alt.binaries.tv.german']));
+    }
+
+    public function test_header_workers_reserve_backfill_and_postprocessing_capacity(): void
+    {
+        self::assertSame(1, GroupYield::headerWorkers(1, 1, 1));
+        self::assertSame(2, GroupYield::headerWorkers(1, 2, 5));
+        self::assertSame(3, GroupYield::headerWorkers(1, 2, 20));
+        self::assertSame(4, GroupYield::headerWorkers(4, 2, 7));
+    }
+
     public function test_header_evidence_does_not_override_segment_gaps(): void
     {
         $files = [

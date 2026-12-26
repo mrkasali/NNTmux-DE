@@ -194,15 +194,16 @@ final class CollectionHandler
         $indexByCollectionKey = [];
         $hashesToPrefetch = [];
         $groupNamesByCollectionKey = [];
+        // All segments of a file normally share the same parsed subject. Reuse
+        // only the regex result within this group and transaction attempt.
+        $cleaned = [];
 
         foreach ($headers as $index => $header) {
             $totalFiles = (int) ($totalFilesByIndex[$index] ?? 0);
             // A separately named image joins the collection of the upload it was posted with.
             $source = $header[CompanionImageMatcher::COLLECTION_SOURCE] ?? $header;
-            $collMatch = $this->collectionsCleaning->collectionsCleaner(
-                $source['matches'][1],
-                $groupName
-            );
+            $subject = $source['matches'][1];
+            $collMatch = $cleaned[$subject] ??= $this->collectionsCleaning->collectionsCleaner($subject, $groupName);
 
             $collectionKey = $collMatch['name'].$totalFiles;
             $groupNames = $this->xrefService->extractGroupNames($header['Xref'] ?? '');

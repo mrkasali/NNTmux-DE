@@ -376,10 +376,9 @@ class BinariesService
 
             if ($parseResult['headers'] !== []) {
                 try {
-                    $headersNotInserted = array_merge(
-                        $headersNotInserted,
-                        $this->headerStorage->store($parseResult['headers'], $groupMySQL, $addToPartRepair)
-                    );
+                    foreach ($this->headerStorage->store($parseResult['headers'], $groupMySQL, $addToPartRepair) as $failed) {
+                        $headersNotInserted[] = $failed;
+                    }
                 } catch (\Throwable $e) {
                     Log::error('Binary header storage failed', [
                         'groups_id' => $groupMySQL['id'],
@@ -425,6 +424,11 @@ class BinariesService
         if ($track) {
             $stats = new VideoFilterStats;
             $received = count($this->headersReceived);
+            $stats->count('Zeit_ms', $groupId, 'NNTP', (int) round($this->timeHeaders * 1000));
+            $stats->count('Zeit_ms', $groupId, 'Parser_DB', (int) round(($this->timeCleaning + $this->timeInsert) * 1000));
+            $stats->count('Zeit_ms', $groupId, 'Reparatur', (int) round($this->startPR->diffInSeconds(Carbon::now(), true) * 1000));
+            $stats->count('Durchsatz', $groupId, 'Header', $received);
+            $stats->count('Durchsatz', $groupId, 'Bloecke');
             $stats->count('Artikelnummern', $groupId, 'received', $received);
             $stats->count('Artikelnummern', $groupId, 'not_returned', $last - $first + 1 - $received);
             $stats->count('Header', $groupId, 'outside', $msgCount - $validHeaders);

@@ -150,6 +150,7 @@ class Tmux
         $ingestion = $this->configuration->ingestion(fresh: true);
         $metadata = $this->configuration->metadata(fresh: true);
         $postProcessing = $this->configuration->postProcessing(fresh: true);
+        $fast = config('nntmux.german_video_only') && getenv('NNTMUX_DE_FAST') === '1';
 
         return [
             'monitor' => $tmux->monitorDelay,
@@ -160,9 +161,9 @@ class Tmux
             'releases_run' => (int) $tmux->releasesEnabled,
             'fix_names' => (int) $tmux->fixNamesEnabled,
             'seq_timer' => $tmux->sequentialTimer,
-            'bins_timer' => $tmux->binariesTimer,
-            'back_timer' => $tmux->backfillTimer,
-            'rel_timer' => $tmux->releaseTimer,
+            'bins_timer' => $fast ? min(20, $tmux->binariesTimer) : $tmux->binariesTimer,
+            'back_timer' => $fast ? min(60, $tmux->backfillTimer) : $tmux->backfillTimer,
+            'rel_timer' => $fast ? min(30, $tmux->releaseTimer) : $tmux->releaseTimer,
             'fix_timer' => $tmux->fixTimer,
             'post_timer' => $tmux->postTimer,
             'collections_kill' => $tmux->collectionsKillThreshold,

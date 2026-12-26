@@ -7,6 +7,7 @@ namespace App\Console\Commands;
 use App\Models\ShortGroup;
 use App\Models\UsenetGroup;
 use App\Services\NNTP\NNTPService;
+use App\Services\Yenc\GroupYield;
 use Illuminate\Console\Command;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
@@ -36,7 +37,8 @@ class GroupsUpdate extends Command
 
         // Create NNTP connection
         $nntp = new NNTPService;
-        $connectResult = $nntp->doConnect();
+        $fast = config('nntmux.german_video_only') && getenv('NNTMUX_DE_FAST') === '1';
+        $connectResult = $fast ? $nntp->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) : $nntp->doConnect();
         if ($connectResult !== true) {
             $errorMessage = '❌ Unable to connect to usenet server';
             if (NNTPService::isError($connectResult)) {
@@ -50,6 +52,20 @@ class GroupsUpdate extends Command
         $this->info('📡 Getting first/last for all active groups...');
 
         try {
+            if ($fast) {
+                $names = UsenetGroup::query()->where('active', 1)->orWhere('backfill', 1)->pluck('name')->all();
+                $rows = GroupYield::activeRanges($nntp, $names);
+                if ($rows !== null) {
+                    $updatedAt = now();
+                    DB::transaction(static function () use ($rows, $updatedAt): void {
+                        DB::table('short_groups')->delete();
+                        ShortGroup::query()->insert(array_map(static fn ($row) => $row + ['updated' => $updatedAt], $rows));
+                    });
+                    $this->info('Updated '.count($rows).' configured groups');
+
+                    return Command::SUCCESS;
+                }
+            }
             $data = $nntp->getGroups();
 
             if ($nntp->isError($data)) {
