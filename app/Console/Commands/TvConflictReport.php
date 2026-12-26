@@ -20,6 +20,7 @@ final class TvConflictReport extends Command
         {--overview : Mit aktuellen Headern vergleichen}
         {--verify : yEnc mit einem gemeinsamen 64-MiB-Budget prüfen}
         {--apply : Nur bestätigte Segmente separat speichern}
+        {--original46 : Älteste 46 Einträge des unverdrängten Puffers prüfen}
         {--expect= : Erwartete Anzahl Artikel für den Schreibmodus}';
     protected $description = 'Segmentkonflikte in tv.deutsch prüfen und optional getrennt speichern';
 
@@ -53,7 +54,16 @@ final class TvConflictReport extends Command
         if (!$id) {
             return self::FAILURE;
         }
-        [$records, $stats] = TvConflicts::parse(Redis::connection()->lrange('de:totals:v1:'.$id, 0, 255));
+        $events = Redis::connection()->lrange('de:totals:v1:'.$id, 0, 255);
+        if ($this->option('original46')) {
+            $this->line('TV-Puffer '.count($events));
+            $events = TvConflicts::originalBatch($events);
+            if ($events === null || $id !== 259) {
+                $this->error('Ursprünglicher Bestand nicht nachvollziehbar. Keine Reparatur.');
+                return self::FAILURE;
+            }
+        }
+        [$records, $stats] = TvConflicts::parse($events);
         $this->line('TV-Konflikte '.json_encode($stats));
         if ($this->option('verify') && ($stats['invalid'] || $stats['events'] - $stats['exact_repeats'] !== count($records)
             || ($this->option('apply') && (string) count($records) !== (string) $this->option('expect')))) {

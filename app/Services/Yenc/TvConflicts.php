@@ -36,6 +36,27 @@ final class TvConflicts
             'total_pairs'=>count($counts)]];
     }
 
+    /** LPUSH prepends new events. A full buffer may already have evicted old rows. */
+    public static function originalBatch(array $events): ?array
+    {
+        if (count($events) < 46 || count($events) >= 256) {
+            return null;
+        }
+        $oldest = array_slice($events, -46);
+        [$records, $stats] = self::parse($oldest);
+        if (count($records) !== 46 || $stats['binary_ids'] !== 2 || $stats['total_pairs'] !== 2) {
+            return null;
+        }
+        foreach (array_slice($events, 0, -46) as $entry) {
+            [$extra, $info] = self::parse([$entry]);
+            $n = array_key_first($extra);
+            if ($info['invalid'] || (isset($records[$n]) && $records[$n] !== $extra[$n])) {
+                return null;
+            }
+        }
+        return $oldest;
+    }
+
     /** At most 16 windows of at most 256 article numbers. */
     public static function ranges(array $articles): array
     {

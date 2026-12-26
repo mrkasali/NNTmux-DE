@@ -22,6 +22,17 @@ final class TvConflictsTest extends TestCase
         ));
     }
 
+    public function test_oldest_cohort_survives_new_events_but_not_eviction_or_conflicting_repeats(): void
+    {
+        $old = array_map(static fn ($n) => $n.($n <= 23 ? ':1:20:1:23' : ':2:19:2:24'), range(1, 46));
+        $new = array_map(static fn ($n) => $n.':3:10:2:12', range(47, 151));
+        self::assertSame($old, TvConflicts::originalBatch([...$new, ...$old]));
+        self::assertNull(TvConflicts::originalBatch([...$new, ...$new, ...$old]));
+        self::assertNull(TvConflicts::originalBatch(['1:1:20:2:23', ...$old]));
+        self::assertNull(TvConflicts::originalBatch(array_slice($old, 1)));
+        self::assertNull(TvConflicts::originalBatch([...$new, ...array_slice($old, 1)]));
+    }
+
     public function test_events_are_not_files(): void
     {
         [$rows, $stats] = TvConflicts::parse(['6000000002:4:5:2:7','6000000001:4:5:1:7',
