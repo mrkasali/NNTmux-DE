@@ -19,6 +19,7 @@ final class RepairBatch
     private int $width = 1;
     private int $parallel = 0;
     private int $failures = 0;
+    public array $diagnostics = [];
 
     public function metrics(): array
     {
@@ -26,7 +27,7 @@ final class RepairBatch
             'Parallele Batches' => $this->parallel, 'Workerfehler' => $this->failures];
     }
 
-    public function __construct(int $connections, private int $groupId = 53)
+    public function __construct(int $connections, private int $groupId = 53, private bool $diagnose = false)
     {
         if ($connections >= 50 && PHP_SAPI === 'cli' && function_exists('proc_open')) {
             $this->width = 4;
@@ -61,7 +62,7 @@ final class RepairBatch
             }
             $jobs[$number] = json_encode([trim($header['Message-ID']), $limit, $conflicts[$number][2],
                 base64_encode($header['From'] ?? ''), base64_encode($header['matches'][1]),
-                (int) $header['matches'][2], (int) $header['matches'][3], $this->groupId], JSON_THROW_ON_ERROR);
+                (int) $header['matches'][2], (int) $header['matches'][3], $this->groupId, $this->diagnose], JSON_THROW_ON_ERROR);
             if (count($jobs) === $this->width) {
                 yield from $this->dispatch($jobs);
                 $jobs = [];
@@ -93,6 +94,10 @@ final class RepairBatch
             $results = [];
         }
         foreach (array_keys($jobs) as $i => $number) {
+            if ($this->diagnose) {
+                $code = $results[$i]['code'] ?? 'y_worker';
+                $this->diagnostics[$code] = ($this->diagnostics[$code] ?? 0) + 1;
+            }
             yield $number => $results[$i]['entry'] ?? 'Prueffehler';
         }
     }
@@ -119,8 +124,8 @@ final class RepairBatch
 
     private function probe(string $job): array
     {
-        [$id, $limit, $stored, $poster, $subject, $slot, $total, $group] = json_decode($job, true, 8, JSON_THROW_ON_ERROR);
-        $result = ['mid' => hash('sha256', $job), 'bytes' => 0, 'entry' => 'Abruf fehlgeschlagen'];
+        [$id, $limit, $stored, $poster, $subject, $slot, $total, $group, $diagnose] = json_decode($job, true, 8, JSON_THROW_ON_ERROR);
+        $result = ['mid' => hash('sha256', $job), 'bytes' => 0, 'code'=>'y_fetch', 'entry' => 'Abruf fehlgeschlagen'];
         try {
             if (!$this->client) {
                 $client = new NNTPService;
@@ -136,9 +141,16 @@ final class RepairBatch
             }
             $result['bytes'] = strlen($raw);
             $header = ['From' => base64_decode($poster), 'matches' => ['', base64_decode($subject), $slot, $total]];
-            $result['entry'] = TotalConflict::isolationKey($header, $group, $stored, $raw, app(YencService::class)) ?? 'Nicht eindeutig';
+            [$key, $code] = TotalConflict::assess($header, $group, $stored, $raw, app(YencService::class), $diagnose);
+            $result['code'] = $code;
+            $result['entry'] = $key ?? ($diagnose ? $code : 'Nicht eindeutig');
+        } catch (\LengthException) {
+            $this->disconnect();
+            $result['code'] = 'y_wire_limit';
+            $result['entry'] = 'Prueffehler';
         } catch (\Throwable) {
             $this->disconnect();
+            $result['code'] = 'y_worker';
             $result['entry'] = 'Prueffehler';
         }
 

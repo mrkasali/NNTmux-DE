@@ -65,7 +65,7 @@ final class TvConflictRepair
         }
         $stats['not_eligible'] = count($records) - count($headers);
         $server = config('nntmux_nntp.use_alternate_nntp_server') ? 'alternate' : 'main';
-        $batch = new RepairBatch((int) config("nntmux_nntp.{$server}_nntp_connections"), $id);
+        $batch = new RepairBatch((int) config("nntmux_nntp.{$server}_nntp_connections"), $id, true);
         try {
             foreach ($batch->check($headers, $conflicts) as $n => $result) {
                 if (preg_match('/\A[a-f0-9]{64}\z/', $result)) {
@@ -79,6 +79,7 @@ final class TvConflictRepair
             $batch->close();
         }
         $stats['budget'] = $batch->metrics();
+        $stats['diagnostics'] = $batch->diagnostics;
         $usable = self::unique($headers, $keys);
         foreach (array_diff_key($keys, $usable) as $n => $_) {
             $this->results[$n] = 'ambiguous';

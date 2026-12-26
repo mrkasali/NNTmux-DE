@@ -77,6 +77,38 @@ final class TvConflictsTest extends TestCase
         self::assertSame('held', ConflictJournal::outcome('storage_failed', 2)['state']);
     }
 
+    public function test_missing_total_requires_consistent_geometry_and_crc(): void
+    {
+        $assess = static fn ($raw, $infer = true, $slot = 2) => \App\Services\Yenc\TotalConflict::assess(
+            ['From'=>'p','matches'=>['','TV yEnc',$slot,3]], 259, 8, $raw, new \App\Services\YencService, $infer
+        );
+        $crc = hash('crc32b', 'AA');
+        $raw = "=ybegin part=2 line=128 size=5 name=a.rar\r\n=ypart begin=3 end=4\r\nkk\r\n=yend size=2 part=2 pcrc32=$crc\r\n";
+        [$key, $reason] = $assess($raw);
+        self::assertSame('y_derived', $reason);
+        self::assertNotNull($key);
+        self::assertSame([$key,'y_exact'], $assess(str_replace('line=', 'total=3 line=', $raw)));
+        self::assertSame([null,'y_no_total'], $assess($raw, false));
+        $last = "=ybegin part=3 line=128 size=5 name=a.rar\r\n=ypart begin=5 end=5\r\nk\r\n=yend size=1 part=3 pcrc32=".hash('crc32b', 'A')."\r\n";
+        self::assertSame([$key,'y_derived'], $assess($last, true, 3));
+        foreach ([
+            ['line=', 'total=8 line=', 'y_db_total'],
+            ['line=', 'total=4 line=', 'y_other_total'],
+            ['line=', 'total=? line=', 'y_bad_total'],
+            ['part=2', 'part=1', 'y_slot'],
+            ['begin=3 end=4', 'begin=2 end=3', 'y_offset'],
+            ['size=5', 'size=7', 'y_size_total'],
+            ['end=4', 'end=6', 'y_range'],
+            ['kk', 'k', 'y_length'],
+            ["pcrc32=$crc", '', 'y_no_crc'],
+            [$crc, '00000000', 'y_crc'],
+            ['=ybegin', 'broken', 'y_frame'],
+        ] as [$from, $to, $code]) {
+            self::assertSame([null, $code], $assess(str_replace($from, $to, $raw)));
+            self::assertSame($code, ConflictJournal::outcome($code, 1)['state']);
+        }
+    }
+
     public function test_events_are_not_files(): void
     {
         [$rows, $stats] = TvConflicts::parse(['6000000002:4:5:2:7','6000000001:4:5:1:7',

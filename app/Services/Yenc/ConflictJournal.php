@@ -129,7 +129,7 @@ final class ConflictJournal
         return $result;
     }
 
-    public static function run(int $gid, bool $initialize): array
+    public static function run(int $gid, bool $initialize, bool $diagnose = false): array
     {
         if (!config('nntmux.german_video_only')) {
             throw new \LogicException('Strict filter required');
@@ -156,8 +156,12 @@ final class ConflictJournal
             }
         }
         $stats = ['imported'=>self::save($gid, $seed, 'redis'), 'reconstructed'=>0, 'headers'=>0];
-        if ($cursor->position < $cursor->low && !DB::table(self::TABLE)->where('gid', $gid)->where('state', 'pending')->exists()) {
-            return $stats + ['remaining_numbers'=>0, 'idle'=>true];
+        $legacy = DB::table(self::TABLE)->where('gid', $gid)->where('state', 'unverified')
+            ->orderBy('id')->limit($diagnose ? RepairBatch::LIMIT : 48)->get();
+        $stats['legacy_selected'] = count($legacy);
+        if (!count($legacy) && ($diagnose || ($cursor->position < $cursor->low
+            && !DB::table(self::TABLE)->where('gid', $gid)->where('state', 'pending')->exists()))) {
+            return $stats + ['remaining_numbers'=>max(0, $cursor->position - $cursor->low + 1), 'idle'=>true];
         }
         $client = new NNTPService;
         $client->limitWantedOverview(WantedPace::IDLE);
@@ -177,7 +181,7 @@ final class ConflictJournal
                 throw new \RuntimeException('NNTP');
             }
             $start = hrtime(true);
-            for ($i = 0; $i < ($initialize ? 16 : 3) && hrtime(true)-$start < 30000000000; $i++) {
+            for ($i = 0; !$diagnose && $i < ($initialize ? 16 : 3) && hrtime(true)-$start < 30000000000; $i++) {
                 $window = self::window((int) $cursor->low, (int) $cursor->high, (int) $cursor->position);
                 if (!$window) {
                     break;
@@ -203,8 +207,8 @@ final class ConflictJournal
             $base = DB::table(self::TABLE)->where('gid', $gid)->where('state', 'pending');
             $recent = (clone $base)->where('origin', 'live')->where('attempts', 0)
                 ->orderByDesc('id')->limit(32)->get();
-            $queue = $recent->concat($base->orderBy('attempts')->orderBy('id')->limit(68)->get())
-                ->unique('id')->values();
+            $queue = $diagnose ? $legacy : $legacy->concat($recent)
+                ->concat($base->orderBy('attempts')->orderBy('id')->limit(68)->get())->unique('id')->values();
             $counts = DB::table(self::TABLE)->where('gid', $gid)->whereIn('article', $queue->pluck('article'))
                 ->selectRaw('article, COUNT(*) AS variants')->groupBy('article')->pluck('variants','article');
             $pending = [];
@@ -219,7 +223,7 @@ final class ConflictJournal
             }
             ksort($pending, SORT_NUMERIC);
             $ranges = TvConflicts::ranges($pending);
-            if ($recent->isNotEmpty()) {
+            if (!$diagnose && $recent->isNotEmpty()) {
                 $latest = (int) $recent->first()->article;
                 if (isset($pending[$latest])) {
                     $priority = [$latest=>$latest];
@@ -232,7 +236,7 @@ final class ConflictJournal
                     $ranges = $priority + $ranges;
                 }
             }
-            foreach (array_slice($ranges, 0, 4, true) as $lo => $hi) {
+            foreach (array_slice($ranges, 0, $diagnose ? 16 : 5, true) as $lo => $hi) {
                 $rows = $fetch($lo, $hi);
                 foreach ($pending as $n => $record) {
                     if ($n >= $lo && $n <= $hi) {
@@ -256,8 +260,15 @@ final class ConflictJournal
                     array_values(array_intersect_key($overview, $eligible)), true);
             }
             foreach ($requested as $n => $_) {
-                $state = self::outcome($repair->results[$n] ?? (isset($overview[$n]) ? 'changed' : 'missing'),
-                    (int) $ids[$n]->attempts);
+                $reason = $repair->results[$n] ?? (isset($overview[$n]) ? 'changed' : 'missing');
+                if ($reason === 'Prueflimit') {
+                    continue; // Preserve the original queue and attempt count.
+                }
+                $state = self::outcome($reason, (int) $ids[$n]->attempts);
+                if ($ids[$n]->state === 'unverified') {
+                    $label = $state['state'];
+                    $stats['legacy_results'][$label] = ($stats['legacy_results'][$label] ?? 0) + 1;
+                }
                 DB::table(self::TABLE)->where('id', $ids[$n]->id)->update($state);
             }
         }
@@ -271,9 +282,13 @@ final class ConflictJournal
         if ($reason === 'Prueflimit') {
             return ['state'=>'pending','attempts'=>$attempts];
         }
+        if (preg_match('/\Ay_[a-z_]{1,14}\z/', $reason)) {
+            return ['state'=>$reason, 'attempts'=>$attempts + 1];
+        }
         $state = match ($reason) {
             'written','already_present','occupied','ambiguous','changed' => $reason,
-            'Nicht eindeutig','Artikelgroesse unzulaessig' => 'unverified',
+            'Nicht eindeutig' => 'unverified',
+            'Artikelgroesse unzulaessig' => 'y_oversize',
             default => $attempts < 2 ? 'pending' : 'held',
         };
         return ['state'=>$state,'attempts'=>$attempts + 1];

@@ -18,6 +18,7 @@ final class TvConflictReport extends Command
 {
     protected $signature = 'de:tv-konflikte
         {--journal : Offene TV-Konflikte und historische Header prüfen}
+        {--diagnose : Frühere unbestätigte Artikel gezielt erneut prüfen}
         {--initialize : Journal anlegen und historische Grenzen einmalig festhalten}
         {--overview : Mit aktuellen Headern vergleichen}
         {--verify : yEnc mit einem gemeinsamen 64-MiB-Budget prüfen}
@@ -28,6 +29,9 @@ final class TvConflictReport extends Command
 
     public function handle(): int
     {
+        if ($this->option('diagnose') && (!$this->option('journal') || $this->option('initialize'))) {
+            return self::FAILURE;
+        }
         if ($this->option('initialize') && !$this->option('journal')) {
             return self::FAILURE;
         }
@@ -64,7 +68,7 @@ final class TvConflictReport extends Command
             return self::FAILURE;
         }
         if ($this->option('journal')) {
-            $result = \App\Services\Yenc\ConflictJournal::run($id, (bool) $this->option('initialize'));
+            $result = \App\Services\Yenc\ConflictJournal::run($id, (bool) $this->option('initialize'), (bool) $this->option('diagnose'));
             $this->line('TV-Journal '.json_encode($result, JSON_THROW_ON_ERROR));
             $stats = new \App\Support\VideoFilterStats;
             $stats->count('TV-Journal', $id, 'runs');
@@ -73,6 +77,12 @@ final class TvConflictReport extends Command
             }
             foreach (['requested','verified','written','already_present','ambiguous','unconfirmed'] as $metric) {
                 $stats->count('TV-Journal', $id, $metric, $result['repair'][$metric] ?? 0);
+            }
+            foreach ($result['repair']['diagnostics'] ?? [] as $code => $amount) {
+                $stats->count('TV-yEnc', $id, $code, $amount);
+            }
+            foreach ($result['legacy_results'] ?? [] as $code => $amount) {
+                $stats->count('TV-Altbestand', $id, $code, $amount);
             }
             $stats->count('TV-Journal', $id, 'reserved_bytes', $result['repair']['budget']['Reservierte Bytes'] ?? 0);
             $stats->flush();
