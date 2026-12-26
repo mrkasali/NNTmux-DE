@@ -120,8 +120,10 @@ class BinariesRunner extends BaseRunner
                     $queues[$i] = sprintf('update_group_headers  %s', $group->groupname);
                     $i++;
                 } else {
-                    $queues[$i] = sprintf('part_repair  %s', $group->groupname);
-                    $i++;
+                    $after = \App\Services\Binaries\WantedQueue::enabled();
+                    if (!$after) {
+                        $queues[$i++] = sprintf('part_repair  %s', $group->groupname);
+                    }
                     $getEach = (int) floor(min($count, $maxHeaders) / $maxMessages);
                     $remaining = (int) (min($count, $maxHeaders) - $getEach * $maxMessages);
                     for ($j = 0; $j < $getEach; $j++) {
@@ -133,6 +135,9 @@ class BinariesRunner extends BaseRunner
                         $end = $start + $remaining - 1;
                         $queues[$i] = sprintf('get_range  binaries  %s  %s  %s  %s', $group->groupname, $start, $end, $i);
                         $i++;
+                    }
+                    if ($after) {
+                        $queues[$i++] = sprintf('part_repair  %s', $group->groupname);
                     }
                 }
             }

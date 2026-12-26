@@ -10,6 +10,7 @@ use App\Models\Predb;
 use App\Models\Release;
 use App\Models\ReleaseRegex;
 use App\Models\UsenetGroup;
+use App\Services\Binaries\WantedQueue;
 use App\Services\Categorization\CategorizationService;
 use App\Services\NameFixing\ArtOfUsenetCleanerService;
 use App\Services\NameFixing\CategoryPrefixedCleanerService;
@@ -91,15 +92,18 @@ class ReleaseCreationService
         if (! empty($groupID)) {
             $bindings[] = $groupID;
         }
-        $collections = DB::select(
-            'SELECT c.id, c.subject, c.fromname, c.date, c.xref, c.groups_id, c.totalfiles, c.filesize,
+        $sql = 'SELECT c.id, c.subject, c.fromname, c.date, c.xref, c.groups_id, c.totalfiles, c.filesize,
                     c.collection_regexes_id, g.name AS gname
              FROM collections c
              INNER JOIN usenet_groups g ON g.id = c.groups_id
-             WHERE c.filecheck = ? AND c.filesize > 0'.(! empty($groupID) ? ' AND c.groups_id = ?' : '').'
-             ORDER BY c.id LIMIT '.max(0, $limit),
-            $bindings
-        );
+             WHERE c.filecheck = ? AND c.filesize > 0'.(! empty($groupID) ? ' AND c.groups_id = ?' : '');
+        $collections = DB::select($sql.' ORDER BY c.id LIMIT '.max(0, $limit), $bindings);
+        if ($limit >= 2 && count($collections) === $limit && ($ids = WantedQueue::ids())) {
+            // Same eligibility and group predicates. Reserve half the page for ordinary work.
+            $marks = implode(',', array_fill(0, count($ids), '?'));
+            $wanted = DB::select($sql." AND c.id IN ($marks) ORDER BY c.id LIMIT ".intdiv($limit, 2), [...$bindings, ...$ids]);
+            $collections = WantedQueue::prioritize($collections, $wanted, $limit);
+        }
         $releaseGroupIds = $this->loadReleaseGroupIds($collections);
         $payload = [];
         $episodeFiles = [];

@@ -37,6 +37,9 @@ final class HeaderStorageService
 
     private array $conflicts = [];
 
+    private array $wishNames = [];
+    private ?WantedQueue $wantedQueue = null;
+
     public function totalConflict(int|string $number): ?array
     {
         return $this->failureReason($number) === 'Binary stored total mismatch'
@@ -220,6 +223,7 @@ final class HeaderStorageService
     private function storeChunkAttempt(array $headers, array $groupMySQL, bool $addToPartRepair): bool
     {
         $this->lastStorageException = null;
+        $this->wishNames = [];
         $this->collectionHandler->reset();
         $this->binaryHandler->reset();
         $this->partHandler->reset();
@@ -297,6 +301,9 @@ final class HeaderStorageService
         }
 
         $this->collectionHandler->markCommitted();
+        if ($this->wishNames) {
+            ($this->wantedQueue ??= new WantedQueue)->observe($groupMySQL, $this->wishNames);
+        }
         $this->failedInserts = array_merge(
             $this->failedInserts,
             $this->partHandler->getFailedNumbers()
@@ -366,6 +373,7 @@ final class HeaderStorageService
             return;
         }
 
+        $observe = WantedQueue::enabled();
         foreach ($binaryRecords as $index => $record) {
             $header = $record['header'];
             if (! isset($binaryIds[$index])) {
@@ -380,6 +388,9 @@ final class HeaderStorageService
                 continue;
             }
 
+            if ($observe) {
+                $this->wishNames[$header['matches'][1]] = $record['collection_id'];
+            }
             if (! $this->partHandler->addPart($binaryIds[$index], $header)) {
                 $this->markHeaderFailed($header, $transaction);
                 return;

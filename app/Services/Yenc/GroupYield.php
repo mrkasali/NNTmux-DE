@@ -178,9 +178,13 @@ final class GroupYield
     /** Stable order within tiers, with no change to the allocation per group. */
     public static function prioritize(array $groups): array
     {
-        $tier = static function ($row): int {
+        $wanted = getenv('NNTMUX_DE_WANTED') === '1' && config('nntmux.german_video_only');
+        $tier = static function ($row) use ($wanted): int {
             $name = is_string($row) ? $row : ($row->name ?? $row->groupname);
 
+            if ($wanted && in_array($name, ['alt.binaries.tv.deutsch', 'alt.binaries.hdtv.german'], true)) {
+                return -2;
+            }
             return match ($name) {
                 'alt.binaries.tv.german', 'alt.binaries.tv.deutsch', 'alt.binaries.tv-german' => -1,
                 'alt.binaries.hdtv.germany', 'alt.binaries.mpeg.tv.deutsch', 'alt.binaries.animation',

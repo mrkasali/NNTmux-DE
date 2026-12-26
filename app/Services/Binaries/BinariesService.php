@@ -226,13 +226,15 @@ class BinariesService
             cli()->primary('Processing '.$groupMySQL['name']);
         }
 
-        // Attempt to repair any missing parts before grabbing new ones
-        if ((int) $groupMySQL['last_record'] !== 0 && $this->config->partRepair) {
+        // New headers must not wait behind the previous repair backlog.
+        $repairAfter = WantedQueue::enabled() && (int) $groupMySQL['last_record'] !== 0 && $this->config->partRepair;
+        // Keep the existing order when the feature is disabled.
+        if (!$repairAfter && (int) $groupMySQL['last_record'] !== 0 && $this->config->partRepair) {
             if ($this->config->echoCli) {
                 cli()->primary('Part repair enabled. Checking for missing parts.');
             }
             $this->partRepair($groupMySQL);
-        } elseif ($this->config->echoCli && (int) $groupMySQL['last_record'] !== 0) {
+        } elseif (!$repairAfter && $this->config->echoCli && (int) $groupMySQL['last_record'] !== 0) {
             cli()->primary('Part repair disabled by user.');
         }
 
@@ -249,12 +251,18 @@ class BinariesService
 
         if ($range['total'] <= 0) {
             $this->outputNoNewArticles($groupMySQL, $groupNNTP, $range);
+            if ($repairAfter) {
+                $this->partRepair($groupMySQL);
+            }
 
             return;
         }
 
         $this->outputNewArticlesInfo($groupMySQL, $groupNNTP, $range);
         $this->processArticleRange($groupMySQL, $groupNNTP, $range);
+        if ($repairAfter) {
+            $this->partRepair($groupMySQL);
+        }
 
         if ($this->config->echoCli) {
             $endGroup = now()->diffInSeconds($startGroup, true);
