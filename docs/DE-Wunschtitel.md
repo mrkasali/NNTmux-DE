@@ -51,6 +51,14 @@ Jeder Suchauftrag umfasst weiterhin höchstens sechs logische Blöcke mit je 2.0
 
 Für den Durchsatz über die gesamte Zeit die Änderung von `headers` durch die Messdauer in Sekunden teilen. Für die Rate pro aktivem Suchworker die Änderung von `timed_headers` durch die Änderung von `active_ms` in Sekunden teilen. `overview_ms` enthält die Dauer der Übersichtsabfragen einschließlich der dabei ausgeführten Wiederholungen bei erfolgreichen Abrufen. Zeiten paralleler Worker summieren sich. Die Zähler gelten erst ab Installation der neuen Version.
 
+### Langsame Gruppen getrennt verarbeiten
+
+Mit `NNTMUX_DE_PACE=1` gilt die Anpassung nur für automatische Wunschläufe. Bei einem Abruf ab sechs Sekunden sinkt die nächste Abrufgröße schrittweise von 4.000 auf bis zu 500 Artikelnummern. Nach zwei schnellen Läufen mit höchstens zwei Sekunden je Abruf steigt sie wieder um eine Stufe. Die historischen Suchpositionen bleiben je Gruppe getrennt. Eine langsame Gruppe erhält höchstens einen der vorhandenen Plätze für langsame Gruppen. Weitere langsame Gruppen wechseln sich auf diesem Platz ab. Freie Plätze bleiben für reguläre Header und schnelle Suchen verfügbar.
+
+Für die Suchverbindung gilt ein Leerlauflimit von höchstens acht Sekunden. Wenn PCNTL verfügbar und das Alarmsignal frei ist, erhält der Verbindungsaufbau mit Gruppenwahl sowie jeder Abruf jeweils 15 Sekunden. Nach 20 Sekunden Laufzeit beginnt der Worker keinen neuen Abruf mehr. Laufende Anfragen und die Verarbeitung bereits empfangener Blöcke können länger dauern. Bei einem fehlgeschlagenen oder leeren Abruf bleibt die nächste Artikelnummer erhalten. Der nächste Versuch erfolgt frühestens nach 45 Sekunden, bei wiederholten Fehlern nach bis zu fünf Minuten. Bei kleineren Blöcken wird die Altersgrenze weiterhin über 4.000 aufeinanderfolgende Artikelnummern geprüft, sofern der Gruppenanfang nicht früher erreicht ist.
+
+Die Statistik `Wunsch90` zählt zurückgestellte Verbindungen als `open_deferred`, zurückgestellte Übersichten als `deferred`, kleinere Abrufgrößen als `small` und Läufe mit erreichtem Zeitfenster als `yielded`. Diese Steuerung ruft keine Artikelinhalte ab.
+
 Der Suchlauf berücksichtigt zusätzlich Gruppen aus früheren Treffern. Als Startwerte dienen für Family Guy hdtv.german und für One Piece anime.german, dvd.german und barbarella. Neue eindeutige Titelhinweise aus der Speicherung ergänzen die Auswahl für bis zu 90 Tage. Nur aktive Gruppen kommen infrage. Explizites `--group` ersetzt die automatische Auswahl.
 
 Der Zeitrahmen gilt für die gesondert geladenen Header. Datumslose oder zu alte Artikel werden dabei nicht gespeichert. Zwei vollständig ältere Blöcke in Folge oder der Gruppenanfang lösen eine Pause von 24 Stunden aus. Das ist eine Näherung bei nicht chronologischen Artikeln. Leere oder fehlerhafte Abrufe behalten ihre Position für den nächsten Versuch. Der Suchstand hängt vom Wunschbestand ab. Änderungen können einen neuen Durchlauf auslösen.

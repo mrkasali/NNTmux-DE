@@ -154,15 +154,25 @@ final class WantedHistory
             $prefix = 'de:wanted:older:90:'.hash('sha256', json_encode($wishes, JSON_THROW_ON_ERROR)).':';
             $names = array_values(array_filter($names, static fn ($name) => !Cache::get($prefix.$name.':done')));
             $next = (int) Cache::get('de:wanted:rotation', 0);
-            $selected = [];
-            foreach (self::rotate($names, $next, count($names)) as $name) {
-                $next++;
-                if (in_array($name, $busy, true)) {
-                    continue;
+            if (WantedPace::enabled()) {
+                $states = [];
+                foreach (array_unique([...$names, ...$busy]) as $group) {
+                    $states[$group] = WantedPace::state($group);
                 }
-                $selected[] = $name;
-                if (count($selected) >= $slots) {
-                    break;
+                [$selected, $next, $probe] = WantedPace::select($names, $states, $busy, $slots, $next,
+                    (int) Cache::get('de:wanted:slow-rotation', 0), time());
+                Cache::put('de:wanted:slow-rotation', $probe, 86400);
+            } else {
+                $selected = [];
+                foreach (self::rotate($names, $next, count($names)) as $name) {
+                    $next++;
+                    if (in_array($name, $busy, true)) {
+                        continue;
+                    }
+                    $selected[] = $name;
+                    if (count($selected) >= $slots) {
+                        break;
+                    }
                 }
             }
             Cache::put('de:wanted:rotation', $next, 86400);

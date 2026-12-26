@@ -150,6 +150,25 @@ class NNTPService extends NntpClient
         $this->initializeConfig();
     }
 
+    /** Apply only on a fresh instance owned by an automatic header search. */
+    public function limitWantedOverview(int $seconds): void
+    {
+        $limit = max(1, $seconds);
+        $this->_configSocketTimeout = min($limit, max(1, $this->_configSocketTimeout));
+        $this->_configAlternateSocketTimeout = min($limit, max(1, $this->_configAlternateSocketTimeout));
+        $this->_nntpRetries = 1;
+    }
+
+    /** Never checkpoint a partial overview from a stalled connection. */
+    public function wantedOverview(string $range): mixed
+    {
+        $rows = $this->getXOVER($range);
+        if (!is_resource($this->_socket) || feof($this->_socket) || stream_get_meta_data($this->_socket)['timed_out']) {
+            throw new \RuntimeException('Incomplete overview');
+        }
+        return $rows;
+    }
+
     /** Article numbers are provider-specific, including during retries. */
     public function reconnectForOverview(): bool
     {

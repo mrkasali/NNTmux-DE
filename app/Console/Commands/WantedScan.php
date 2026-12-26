@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\UsenetGroup;
-use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler, WantedHistory, WantedQueue, WantedTitles};
+use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler, WantedHistory, WantedPace, WantedQueue, WantedTitles};
 use App\Services\NNTP\NNTPService;
 use App\Services\Search\Support\ReleaseIndexProjection;
 use App\Services\TmdbClient;
@@ -294,18 +294,38 @@ final class WantedScan extends Command
         $started = hrtime(true);
         $fetchNanos = 0;
         $client = new NNTPService;
+        $paced = $this->option('auto') && WantedPace::enabled();
+        $pace = $paced ? WantedPace::state($name) : [];
+        $width = WantedPace::width($pace);
+        $peakMs = 0;
+        if ($paced) {
+            $client->limitWantedOverview(WantedPace::IDLE);
+        }
         $parser = new HeaderParser;
         $owner = new CrossPostOwnership;
         $storage = $this->option('apply') ? new HeaderStorageService : null;
         $stats = ['headers' => 0, 'matching_parts' => 0, 'different_files' => 0, 'submitted' => 0, 'failed' => 0];
         $found = [];
         try {
-            if ($client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) !== true) {
-                throw new \RuntimeException('NNTP');
-            }
-            $state = $client->selectGroup($name);
-            if (!is_array($state) || !isset($state['first'], $state['last'])) {
-                throw new \RuntimeException('GROUP');
+            $open = static function () use ($client, $name) {
+                if ($client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) !== true) {
+                    throw new \RuntimeException('NNTP');
+                }
+                $state = $client->selectGroup($name);
+                if (!is_array($state) || !isset($state['first'], $state['last'])) {
+                    throw new \RuntimeException('GROUP');
+                }
+                return $state;
+            };
+            if ($paced) {
+                try {
+                    $state = WantedPace::network($open);
+                } catch (\RuntimeException | \TypeError $e) {
+                    $stats['open_deferred'] = 1;
+                    return;
+                }
+            } else {
+                $state = $open();
             }
             $first = max(1, (int) $state['first']);
             $hi = (int) $state['last'] - $offset;
@@ -316,15 +336,25 @@ final class WantedScan extends Command
                 }
                 $hi = $saved;
             }
-            $anchor = $this->option('auto') && $blocks > 1 ? WantedHistory::anchor((int) $group['id'], $matcher, $name) : null;
+            $anchor = $this->option('auto') && $width === 4000 && $blocks > 1 ? WantedHistory::anchor((int) $group['id'], $matcher, $name) : null;
             $next = $hi;
             $old = 0;
+            if ($paced && $cursor) {
+                $edge = Cache::get($cursor.':edge', []);
+                if (($edge['next'] ?? null) === $hi) {
+                    $old = (int) $edge['span'];
+                }
+            }
             $buffer = null;
-            $fast = $this->option('auto') && getenv('NNTMUX_DE_BATCH') === '1';
+            $fast = $width === 4000 && $this->option('auto') && getenv('NNTMUX_DE_BATCH') === '1';
             for ($i = 0; $next >= $first && $i < $blocks; $i++) {
+                if ($paced && $buffer === null && $i > 0 && (hrtime(true) - $started) >= WantedPace::SLICE * 1000000000) {
+                    $stats['yielded'] = 1;
+                    break;
+                }
                 $near = $i === 0 && $anchor >= $first && $anchor <= (int) $state['last'];
                 $hi = $near ? min((int) $state['last'], $anchor + 1499) : $next;
-                $lo = max($first, $hi - 1999);
+                $lo = max($first, $hi - min(2000, $width) + 1);
                 if ($near) {
                     $stats['near'] = 1;
                 }
@@ -335,28 +365,50 @@ final class WantedScan extends Command
                     $pair = $fast && !$near && $i + 1 < $blocks && $lo - $first >= 2000;
                     $start = $pair ? $lo - 2000 : $lo;
                     $fetchStart = hrtime(true);
-                    $stats['requests'] = ($stats['requests'] ?? 0) + 1;
-                    try {
-                        $rows = $this->overview($client, $name, "$start-$hi");
-                    } catch (\TypeError | \RuntimeException $error) {
-                        if (!$pair) {
-                            throw $error;
+                    if ($paced) {
+                        $stats['requests'] = ($stats['requests'] ?? 0) + 1;
+                        try {
+                            $rows = WantedPace::network(static fn () => $client->wantedOverview("$start-$hi"));
+                            if (!is_array($rows) || !$rows) {
+                                $stats['deferred'] = 1;
+                                break;
+                            }
+                        } catch (\RuntimeException | \TypeError $e) {
+                            $stats['deferred'] = 1;
+                            break;
+                        } finally {
+                            $elapsed = hrtime(true) - $fetchStart;
+                            $fetchNanos += $elapsed;
+                            $peakMs = max($peakMs, (int) ceil($elapsed / 1000000));
                         }
-                        $rows = [];
+                    } else {
+                        $stats['requests'] = ($stats['requests'] ?? 0) + 1;
+                        try {
+                            $rows = $this->overview($client, $name, "$start-$hi");
+                        } catch (\TypeError | \RuntimeException $error) {
+                            if (!$pair) {
+                                throw $error;
+                            }
+                            $rows = [];
+                        }
+                        if ($pair && !$rows) {
+                            // Retry the same position at the original size, never jump a hole.
+                            $fast = $pair = false;
+                            $stats['requests']++;
+                            $rows = $this->overview($client, $name, "$lo-$hi");
+                        }
+                        $fetchNanos += hrtime(true) - $fetchStart;
                     }
-                    if ($pair && !$rows) {
-                        // Retry the same position at the original size, never jump a hole.
-                        $fast = $pair = false;
-                        $stats['requests']++;
-                        $rows = $this->overview($client, $name, "$lo-$hi");
-                    }
-                    $fetchNanos += hrtime(true) - $fetchStart;
                     if ($pair) {
                         [$rows, $buffer] = WantedHistory::split($rows, $start, $hi);
                     }
                 }
                 if (!$rows && $near) {
                     continue;
+                }
+                if (!$rows && $paced) {
+                    $stats['deferred'] = 1;
+                    break;
                 }
                 if (!$rows && $cursor !== null) {
                     throw new \RuntimeException('Empty overview, cursor unchanged');
@@ -396,23 +448,35 @@ final class WantedScan extends Command
                     continue;
                 }
                 $next = $lo - 1;
-                $old = $older ? $old + 1 : 0;
+                $old = $older ? $old + ($hi - $lo + 1) : 0;
                 if ($cursor !== null && $storage) {
                     if ($stats['failed'] || !Cache::put($cursor, $lo - 1, 604800)) {
                         throw new \RuntimeException('Unable to advance cursor');
                     }
                     $stats['next_high'] = $lo - 1;
+                    if ($paced && $old > 0) {
+                        Cache::put($cursor.':edge', ['next' => $next, 'span' => $old], 604800);
+                    }
                 }
-                if ($days && ($old >= 2 || $next < $first)) {
+                if ($days && ($old >= 4000 || $next < $first)) {
                     $stats['boundary'] = true;
                     if ($cursor && $storage) {
                         Cache::put($cursor.':done', 1, 86400);
                         Cache::forget($cursor);
+                        if ($paced) {
+                            Cache::forget($cursor.':edge');
+                        }
                     }
                     break;
                 }
             }
         } finally {
+            if ($paced) {
+                $stats['small'] = (int) ($width < 4000);
+                if ($peakMs || isset($stats['open_deferred'])) {
+                    WantedPace::record($name, $pace, $peakMs, isset($stats['deferred']) || isset($stats['open_deferred']));
+                }
+            }
             if ($this->option('auto')) {
                 \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'runs');
                 $stats['active_ms'] = max(1, (int) round((hrtime(true) - $started) / 1000000));
@@ -421,7 +485,7 @@ final class WantedScan extends Command
                 if (isset($stats['sample_age_days'], $stats['next_high'])) {
                     \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'age_d_'.min(90, $stats['sample_age_days']));
                 }
-                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary', 'requests', 'active_ms', 'overview_ms'] as $metric) {
+                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary', 'requests', 'active_ms', 'overview_ms', 'small', 'deferred', 'open_deferred', 'yielded'] as $metric) {
                     if (!empty($stats[$metric])) {
                         \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], $metric, $stats[$metric]);
                     }
