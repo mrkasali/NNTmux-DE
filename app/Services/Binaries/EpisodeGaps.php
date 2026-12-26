@@ -14,6 +14,43 @@ final class EpisodeGaps
 
     public const WORKERS = 5;
 
+    public const MAX_BLOCKS = 12;
+
+    /** Keep short requests for slow groups and installations without a time slice. */
+    public static function blocks(bool $paced, array $state): int
+    {
+        return $paced && WantedPace::width($state) === 4000 ? self::MAX_BLOCKS : 4;
+    }
+
+    /** Expand only unique, multi-word names for exact episode searches.
+     * Keep the original plan intact so a new spelling does not reset the cursor.
+     */
+    public static function aliases(array $wishes): array
+    {
+        $owners = [];
+        foreach ($wishes as $wish) {
+            foreach ($wish['titles'] as $title) {
+                $key = self::title($title);
+                $owners[str_replace(' ', '', $key)][$key] = true;
+            }
+        }
+        foreach ($wishes as $id => $wish) {
+            if ($wish['type'] !== 'tv' || ! isset($wish['season'], $wish['episode'])) {
+                continue;
+            }
+            foreach ($wish['titles'] as $title) {
+                $key = self::title($title);
+                $alias = str_replace(' ', '', $key);
+                if ($alias !== $key && mb_strlen($alias) >= 7 && ! is_numeric($alias)
+                    && count($owners[$alias]) === 1 && ! in_array($alias, $wishes[$id]['titles'], true)) {
+                    $wishes[$id]['titles'][] = $alias;
+                }
+            }
+        }
+
+        return $wishes;
+    }
+
     /** Each scheduled process owns one lane. Extra sources rotate within that lane. */
     public static function source(array $groups, int $slot, int $minute): ?string
     {

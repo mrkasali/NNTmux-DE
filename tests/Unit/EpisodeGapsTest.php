@@ -10,6 +10,33 @@ use PHPUnit\Framework\TestCase;
 
 final class EpisodeGapsTest extends TestCase
 {
+    public function test_only_paced_fast_sources_get_more_blocks(): void
+    {
+        self::assertSame(12, EpisodeGaps::blocks(true, []));
+        self::assertSame(4, EpisodeGaps::blocks(true, ['level' => 1]));
+        self::assertSame(4, EpisodeGaps::blocks(false, []));
+    }
+
+    public function test_exact_compact_titles_keep_strict_requirements(): void
+    {
+        $wish = ['type' => 'tv', 'titles' => ['family guy'], 'season' => 2, 'episode' => 6];
+        $plan = ['gap' => $wish, 'other' => ['episode' => 7] + $wish];
+        $matcher = new WantedTitles(EpisodeGaps::aliases($plan));
+        self::assertSame(['family guy'], $plan['gap']['titles']);
+        $group = 'alt.binaries.demo';
+        foreach (['FamilyGuy.S02E06', 'Family.Guy.Season.2.Episode.6', 'FamilyGuy.Staffel02.Folge06'] as $name) {
+            $subject = $name.'.German.1080p.WEB.mkv';
+            self::assertTrue($matcher->possible($subject));
+            self::assertSame('gap', $matcher->candidate($group, $subject));
+        }
+        foreach (['S02E08.German', 'S02E06.English', 'S02E06.German.Password', 'S02E06.German.Subs',
+            'S02E06.German.Sample', 'S02E06.German.Audio.Only', 'S02E06.German.XXX'] as $suffix) {
+            self::assertNull($matcher->candidate($group, "FamilyGuy.$suffix.1080p.WEB.mkv"));
+        }
+        $plan['collision'] = ['titles' => ['famil yguy']] + $wish;
+        self::assertSame($plan, EpisodeGaps::aliases($plan));
+    }
+
     public function test_parallel_slots_do_not_repeat_or_omit_sources(): void
     {
         $groups = ['a', 'b', 'c', 'd', 'e'];

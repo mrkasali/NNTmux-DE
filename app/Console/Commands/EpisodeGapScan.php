@@ -128,7 +128,10 @@ final class EpisodeGapScan extends Command
 
     private function scanSource(string $group): int
     {
+        $paced = WantedPace::enabled();
+        $blocks = EpisodeGaps::blocks($paced, $paced ? WantedPace::state($group) : []);
+
         return $this->call('de:wunsch', ['--gaps' => true, '--group' => [$group], '--local' => 10000,
-            '--days' => '90', '--blocks' => 4, '--auto' => true, '--resume' => true, '--apply' => true]);
+            '--days' => '90', '--blocks' => $blocks, '--auto' => true, '--resume' => true, '--apply' => true]);
     }
 }

@@ -7,6 +7,7 @@ namespace App\Console\Commands;
 use App\Models\UsenetGroup;
 use App\Services\Binaries\EpisodeGaps;
 use App\Services\Binaries\EpisodePriority;
+use App\Services\Binaries\EpisodeWindows;
 use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler, WantedHistory, WantedPace, WantedQueue, WantedTitles};
 use App\Services\NNTP\NNTPService;
 use App\Services\Search\Support\ReleaseIndexProjection;
@@ -149,7 +150,7 @@ final class WantedScan extends Command
             if ($gaps) {
                 $plan = Cache::get(EpisodeGaps::KEY, []);
                 $wishes = array_intersect_key($plan['wishes'] ?? [], $plan['sources'][$scope[0]] ?? []);
-                if (!$wishes || $wish || $blocks > 4 || $offset || GermanVideo::excludedGroup($scope[0])
+                if (!$wishes || $wish || $blocks > EpisodeGaps::MAX_BLOCKS || $offset || GermanVideo::excludedGroup($scope[0])
                     || ! \App\Support\NzbSourceGroups::allows($scope[0])) {
                     return self::FAILURE;
                 }
@@ -158,7 +159,7 @@ final class WantedScan extends Command
             }
             ksort($wishes);
             $cursor = $this->option('resume') ? 'de:wanted:older:'.$days.':'.hash('sha256', json_encode($wishes, JSON_THROW_ON_ERROR)) : null;
-            $matcher = new WantedTitles($wishes);
+            $matcher = new WantedTitles($gaps ? EpisodeGaps::aliases($wishes) : $wishes);
             if ($matcher->empty()) {
                 $this->warn('Keine Wunschtitel vorhanden');
                 return self::SUCCESS;
@@ -322,6 +323,16 @@ final class WantedScan extends Command
     {
         $name = $group['name'];
         $cutoff = $days ? time() - $days * 86400 : 0;
+        $window = null;
+        $sources = \App\Support\NzbSourceGroups::names();
+        if ($this->option('gaps') && $cursor && $days === 90 && WantedPace::enabled()
+            && count($sources ?? []) === 4 && ($slot = array_search($name, $sources, true)) !== false) {
+            $window = EpisodeWindows::window($slot, intdiv(time(), 60));
+            $root = 'de:gaps:windows:v1:'.$name.':'.(int) config('nntmux_nntp.use_alternate_nntp_server');
+            $epoch = Cache::remember($root.':epoch', 90 * 86400, static fn () => time());
+            $root .= ':'.$epoch;
+            $cursor .= ':'.$root.':'.$window[0];
+        }
         if ($cursor && $days && Cache::get($cursor.':done')) {
             $this->line($name.' Zeitfenster bereits geprüft');
             return;
@@ -341,6 +352,8 @@ final class WantedScan extends Command
         $owner = new CrossPostOwnership;
         $storage = $this->option('apply') ? new HeaderStorageService : null;
         $stats = ['headers' => 0, 'matching_parts' => 0, 'different_files' => 0, 'submitted' => 0, 'failed' => 0];
+        $stages = ['prefilter' => 0, 'no_segment' => 0, 'blacklisted' => 0, 'parsed' => 0,
+            'title_pass' => 0, 'date_skip' => 0, 'invalid_part' => 0, 'other_owner' => 0];
         $found = [];
         try {
             $open = static function () use ($client, $name) {
@@ -365,6 +378,34 @@ final class WantedScan extends Command
             }
             $first = max(1, (int) $state['first']);
             $hi = (int) $state['last'] - $offset;
+            if ($window !== null) {
+                $bounds = EpisodeWindows::bounds($root, $epoch, $window, $first, $hi,
+                    static function (int $a, int $b) use ($client, $started, &$stats, $blocks) {
+                        if ($blocks < 2 || hrtime(true) - $started > 10000000000) {
+                            return null;
+                        }
+                        $stats['probes'] = ($stats['probes'] ?? 0) + 1;
+                        try {
+                            $rows = WantedPace::network(static fn () => $client->wantedOverview("$a-$b"));
+                        } catch (\RuntimeException | \TypeError) {
+                            $stats['deferred'] = 1;
+
+                            return null;
+                        }
+
+                        return is_array($rows) ? $rows : null;
+                    });
+                if ($bounds === null) {
+                    $stats['seeking'] = 1;
+
+                    return;
+                }
+                // Charge at most 384 sample headers against one existing block.
+                if (! empty($stats['probes'])) {
+                    $blocks--;
+                }
+                [$first, $hi] = $bounds;
+            }
             if ($cursor !== null) {
                 $saved = (int) Cache::get($cursor, $hi);
                 if ($saved > $hi) {
@@ -372,7 +413,12 @@ final class WantedScan extends Command
                 }
                 $hi = $saved;
             }
-            $anchor = $this->option('auto') && $width === 4000 && $blocks > 1 ? WantedHistory::anchor((int) $group['id'], $matcher, $name) : null;
+            if ($window !== null && $hi < $first) {
+                Cache::put($cursor.':done', 1, 86400);
+
+                return;
+            }
+            $anchor = $window === null && $this->option('auto') && $width === 4000 && $blocks > 1 ? WantedHistory::anchor((int) $group['id'], $matcher, $name) : null;
             $next = $hi;
             $old = 0;
             if ($paced && $cursor) {
@@ -466,16 +512,28 @@ final class WantedScan extends Command
                 $rows = array_filter($rows, static fn ($row) => $matcher->possible($row['Subject'] ?? ''));
                 $parser->reset();
                 $keep = [];
-                foreach ($parser->parse($rows, $name)['headers'] as $row) {
+                $parsed = $parser->parse($rows, $name);
+                $stages['prefilter'] += count($rows);
+                $stages['no_segment'] += $parsed['notYEnc'];
+                $stages['blacklisted'] += $parsed['blacklisted'];
+                $stages['parsed'] += count($parsed['headers']);
+                foreach ($parsed['headers'] as $row) {
                     if ($matcher->candidate($name, $row['matches'][1]) === null) {
                         continue;
                     }
+                    $stages['title_pass']++;
                     $timestamp = $days ? WantedHistory::timestamp($row['Date'] ?? null) : 0;
                     if ($days && ($timestamp < $cutoff || $timestamp > time() + 300)) {
+                        $stages['date_skip']++;
                         continue;
                     }
                     if ($row['Number'] < $lo || $row['Number'] > $hi || PartHandler::validationError($row) !== null
-                        || (int) $row['Bytes'] <= 0 || !$owner->isOwnedBy($row, $name)) {
+                        || (int) $row['Bytes'] <= 0) {
+                        $stages['invalid_part']++;
+                        continue;
+                    }
+                    if (!$owner->isOwnedBy($row, $name)) {
+                        $stages['other_owner']++;
                         continue;
                     }
                     $found[$row['matches'][1]] = true;
@@ -503,7 +561,7 @@ final class WantedScan extends Command
                 if ($days && ($old >= 4000 || $next < $first)) {
                     $stats['boundary'] = true;
                     if ($cursor && $storage) {
-                        Cache::put($cursor.':done', 1, 86400);
+                        Cache::put($cursor.':done', 1, $window !== null && $window[0] > 0 ? 90 * 86400 : 86400);
                         Cache::forget($cursor);
                         if ($paced) {
                             Cache::forget($cursor.':edge');
@@ -524,13 +582,23 @@ final class WantedScan extends Command
                     $gapStats = new \App\Support\VideoFilterStats;
                     $gapStats->count('Episodensuche', (int) $group['id'], 'runs', 1);
                     $gapStats->count('Episodensuche', (int) $group['id'], 'active_ms', max(1, (int) round((hrtime(true) - $started) / 1000000)));
-                    foreach (['headers', 'matching_parts', 'submitted', 'failed', 'deferred', 'open_deferred', 'requests'] as $metric) {
+                    if ($window !== null) {
+                        $gapStats->count('Episodensuche', (int) $group['id'], 'window_'.$window[0], $stats['headers']);
+                    }
+                    foreach (['headers', 'matching_parts', 'submitted', 'failed', 'deferred', 'open_deferred', 'requests', 'probes', 'seeking'] as $metric) {
                         $gapStats->count('Episodensuche', (int) $group['id'], $metric, (int) ($stats[$metric] ?? 0));
+                    }
+                    foreach ($stages as $metric => $amount) {
+                        $gapStats->count('Episodensuche', (int) $group['id'], $metric, $amount);
                     }
                     $gapStats->flush();
                     Cache::put('de:gaps:last:'.$name, [
                         'start' => $wallStart, 'end' => microtime(true),
                         'headers' => $stats['headers'], 'failed' => $stats['failed'],
+                        'stages' => $stages, 'matched' => $stats['matching_parts'],
+                        'window' => $window, 'probes' => $stats['probes'] ?? 0, 'seeking' => $stats['seeking'] ?? 0,
+                        'age_hours' => isset($stats['next_high']) && ! empty($sample) && empty($near)
+                            ? round((time() - $sample) / 3600, 2) : null,
                     ], 300);
                 }
                 \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'runs');

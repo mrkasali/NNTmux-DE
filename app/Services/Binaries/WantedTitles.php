@@ -104,11 +104,13 @@ final class WantedTitles
         }
         $text = ' '.self::normalize($subject).' ';
         $hits = [];
+        $episodes = [];
+        $auxiliary = null;
         $best = -1;
         foreach (array_unique(explode(' ', $text)) as $token) {
             foreach ($this->index[$token] ?? [] as [$id, $key, $wish]) {
                 $offset = strpos($text, ' '.$key.' ');
-                if ($offset === false || GermanVideo::auxiliary($subject)) {
+                if ($offset === false || ($auxiliary ??= GermanVideo::auxiliary($subject))) {
                     continue;
                 }
                 $suffix = substr($text, $offset + strlen($key) + 2);
@@ -124,7 +126,13 @@ final class WantedTitles
                     // Absolute anime numbering cannot prove a particular season or episode.
                     $category = Category::TV_ANIME;
                 } else {
-                    if (!preg_match('/^(?:(19\d{2}|20\d{2}) )?(?|s(\d{1,3}) ?e(\d{1,4})|(\d{1,3})x(\d{1,4})|staffel (\d{1,3}) folge (\d{1,4})|(?:s|staffel |season )(\d{1,3})) /', $suffix, $m)) {
+                    // A season can have hundreds of missing episodes sharing this title.
+                    if (! isset($episodes[$key])) {
+                        preg_match('/^(?:(19\d{2}|20\d{2}) )?(?|s(\d{1,3}) ?e(\d{1,4})|(\d{1,3})x(\d{1,4})|(?:staffel|season) ?(\d{1,3}) (?:folge|episode) ?(\d{1,4})|(?:s|staffel |season )(\d{1,3})) /', $suffix, $parts);
+                        $episodes[$key] = $parts;
+                    }
+                    $m = $episodes[$key];
+                    if (! $m) {
                         continue;
                     }
                     if ((isset($wish['season']) && $wish['season'] !== (int) $m[2])
