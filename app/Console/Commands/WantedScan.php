@@ -6,6 +6,7 @@ namespace App\Console\Commands;
 
 use App\Models\UsenetGroup;
 use App\Services\Binaries\EpisodeGaps;
+use App\Services\Binaries\EpisodePriority;
 use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler, WantedHistory, WantedPace, WantedQueue, WantedTitles};
 use App\Services\NNTP\NNTPService;
 use App\Services\Search\Support\ReleaseIndexProjection;
@@ -117,9 +118,13 @@ final class WantedScan extends Command
             return self::FAILURE;
         }
         $lock = Cache::lock('de:wanted:scan'.($auto ? ':'.$scope[0] : ''), 3600);
-        if (!$lock->get()) {
+        $acquired = $auto
+            ? EpisodePriority::acquire($scope[0], $gaps, $lock->get(...), $lock->block(...))
+            : $lock->get();
+        if (! $acquired) {
             if ($gaps) {
                 \App\Support\VideoFilterStats::event('Folgenpool', 0, 'scan_busy');
+                return self::FAILURE;
             }
             $this->warn('Wunschsuche läuft bereits');
             return $auto ? self::SUCCESS : self::FAILURE;
@@ -201,6 +206,7 @@ final class WantedScan extends Command
                     if (!$guard->get()) {
                         if ($gaps) {
                             \App\Support\VideoFilterStats::event('Episodensuche', (int) $groups[$name]->id, 'worker_busy');
+                            return self::FAILURE;
                         }
                         $this->warn('Bereits aktiv '.$name);
                         if ($auto) {
@@ -321,6 +327,7 @@ final class WantedScan extends Command
             return;
         }
         $started = hrtime(true);
+        $wallStart = microtime(true);
         $fetchNanos = 0;
         $client = new NNTPService;
         $paced = $this->option('auto') && WantedPace::enabled();
@@ -377,6 +384,12 @@ final class WantedScan extends Command
             $buffer = null;
             $fast = $width === 4000 && $this->option('auto') && getenv('NNTMUX_DE_BATCH') === '1';
             for ($i = 0; $next >= $first && $i < $blocks; $i++) {
+                // Drain both halves of a paired response before handing over the group.
+                if ($buffer === null && $this->option('auto') && ! $this->option('gaps')
+                    && EpisodePriority::waiting($name)) {
+                    $stats['handoff'] = 1;
+                    break;
+                }
                 if ($paced && $buffer === null && $i > 0 && (hrtime(true) - $started) >= WantedPace::SLICE * 1000000000) {
                     $stats['yielded'] = 1;
                     break;
@@ -515,6 +528,10 @@ final class WantedScan extends Command
                         $gapStats->count('Episodensuche', (int) $group['id'], $metric, (int) ($stats[$metric] ?? 0));
                     }
                     $gapStats->flush();
+                    Cache::put('de:gaps:last:'.$name, [
+                        'start' => $wallStart, 'end' => microtime(true),
+                        'headers' => $stats['headers'], 'failed' => $stats['failed'],
+                    ], 300);
                 }
                 \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'runs');
                 $stats['active_ms'] = max(1, (int) round((hrtime(true) - $started) / 1000000));
@@ -523,7 +540,7 @@ final class WantedScan extends Command
                 if (isset($stats['sample_age_days'], $stats['next_high'])) {
                     \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'age_d_'.min(90, $stats['sample_age_days']));
                 }
-                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary', 'requests', 'active_ms', 'overview_ms', 'small', 'deferred', 'open_deferred', 'yielded'] as $metric) {
+                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary', 'requests', 'active_ms', 'overview_ms', 'small', 'deferred', 'open_deferred', 'yielded', 'handoff'] as $metric) {
                     if (!empty($stats[$metric])) {
                         \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], $metric, $stats[$metric]);
                     }

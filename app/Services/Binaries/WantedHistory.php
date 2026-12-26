@@ -170,7 +170,8 @@ final class WantedHistory
             $names = array_values(array_intersect($names, $active));
             ksort($wishes);
             $prefix = 'de:wanted:older:90:'.hash('sha256', json_encode($wishes, JSON_THROW_ON_ERROR)).':';
-            $names = array_values(array_filter($names, static fn ($name) => !Cache::get($prefix.$name.':done')));
+            $names = array_values(array_filter($names, static fn ($name) => ! EpisodePriority::waiting($name)
+                && !Cache::get($prefix.$name.':done')));
             $next = (int) Cache::get('de:wanted:rotation', 0);
             if (WantedPace::enabled()) {
                 $states = [];
