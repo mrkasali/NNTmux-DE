@@ -33,6 +33,55 @@ final class FamilyProof
         return $this->reserved;
     }
 
+    /** Round-robin across missing slots. Use proximity to the nearest verified
+     * upload sequence and plausible wire size only to rank, never to accept. */
+    public static function candidates(\PDO $db, int $fileSize): array
+    {
+        $sql = <<<'SQL'
+WITH known AS (
+    SELECT slot,num FROM jobs WHERE status IN ('anchor','match')
+), offsets AS (
+    SELECT j.slot, min(abs((j.num-j.slot)-(k.num-k.slot))) AS distance, j.num,
+           max(k.slot=j.slot) AS covered
+    FROM jobs j CROSS JOIN known k WHERE j.status='pending' GROUP BY j.num
+), ranked AS (
+    SELECT j.num,j.mid,j.bytes,j.slot,j.attempts,o.covered,o.distance,
+           CASE WHEN j.slot=261 THEN j.bytes>1.10*:average
+                ELSE j.bytes<0.95*:average OR j.bytes>1.10*:average END AS unlikely
+    FROM jobs j JOIN offsets o ON o.num=j.num
+), rounds AS (
+    SELECT *,row_number() OVER (PARTITION BY slot ORDER BY attempts,unlikely,distance,num) AS turn
+    FROM ranked
+)
+SELECT * FROM rounds ORDER BY attempts,covered,turn,unlikely,distance,num LIMIT 200
+SQL;
+        $query = $db->prepare($sql);
+        $query->execute(['average' => $fileSize / self::TOTAL]);
+
+        return $query->fetchAll(\PDO::FETCH_ASSOC);
+    }
+
+    /** Reserve all reads in the parent, including failed reads and framing.
+     * A smaller trailing segment may still fit after a larger one is deferred. */
+    public function batches(array $jobs, int $width): iterable
+    {
+        $batch = [];
+        foreach ($jobs as $job) {
+            $limit = $this->reserve((int) $job['bytes']);
+            if ($limit <= 0) {
+                continue;
+            }
+            $batch[] = json_encode([$job['mid'], (int) $job['slot'], $limit, (int) $job['num']], JSON_THROW_ON_ERROR);
+            if (count($batch) === $width) {
+                yield $batch;
+                $batch = [];
+            }
+        }
+        if ($batch) {
+            yield $batch;
+        }
+    }
+
     public static function evidence(string $raw, int $slot, YencService $decoder): array
     {
         $frame = ArticleFrame::parse($raw);

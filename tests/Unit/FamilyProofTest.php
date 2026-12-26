@@ -12,6 +12,38 @@ use Tests\Fixtures\YencArticles;
 
 final class FamilyProofTest extends TestCase
 {
+    public function test_missing_slots_and_plausible_lengths_first_without_discarding_alternatives(): void
+    {
+        $db = new \PDO('sqlite::memory:');
+        $db->exec("CREATE TABLE jobs (num INTEGER PRIMARY KEY, mid TEXT, bytes INTEGER, slot INTEGER, status TEXT, attempts INTEGER);
+            INSERT INTO jobs VALUES
+            (100,'a',400000,1,'anchor',0),(101,'b',400000,2,'match',0),(102,'c',80000,3,'pending',0),
+            (103,'d',405000,3,'pending',0),(104,'e',400000,3,'pending',0),(105,'f',400000,2,'pending',0),
+            (201,'g',400000,5,'pending',0),(303,'h',30000,261,'pending',0),(202,'i',400000,4,'different',0),
+            (108,'j',400000,6,'pending',1)");
+        $jobs = FamilyProof::candidates($db, 261 * 400000);
+        self::assertSame([103, 303, 201, 104, 102, 105, 108], array_column($jobs, 'num'));
+    }
+
+    public function test_parallel_batches_share_one_reservation_and_accept_a_short_final_part(): void
+    {
+        $budget = new FamilyProof;
+        $jobs = [];
+        for ($i = 1; $i <= 34; $i++) {
+            $jobs[] = ['mid'=>"$i@local", 'slot'=>$i, 'num'=>$i, 'bytes'=>$i === 34 ? 12000 : 2097152];
+        }
+        $batches = iterator_to_array($budget->batches($jobs, 4));
+        self::assertSame([4,4,4,4,4,4,4,4], array_map('count', $batches));
+        $reserved = 0;
+        foreach (array_merge(...$batches) as $job) {
+            [, , $limit, $number] = json_decode($job);
+            $reserved += $limit;
+        }
+        self::assertSame(34, $number);
+        self::assertSame($reserved, $budget->used());
+        self::assertLessThanOrEqual(67108864, $reserved);
+    }
+
     public function test_complete_file_and_conflicts(): void
     {
         $parts = [];

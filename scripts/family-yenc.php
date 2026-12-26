@@ -5,7 +5,7 @@ declare(strict_types=1);
 use App\Enums\CollectionFileCheckStatus as Status;
 use App\Services\Binaries\{BinaryHandler, CollectionHandler, HeaderParser, PartHandler, SegmentSubject};
 use App\Services\NNTP\NNTPService;
-use App\Services\Yenc\FamilyProof;
+use App\Services\Yenc\{ArticlePool, FamilyProof};
 use App\Services\YencService;
 use App\Support\GermanVideo;
 use Illuminate\Support\Facades\DB;
@@ -74,6 +74,64 @@ function commitFile(array $target, array $verified): void
     });
 }
 
+if (!config('nntmux.german_video_only') || PHP_INT_SIZE < 8) {
+    throw new RuntimeException('Strict mode required');
+}
+$client = null;
+$disconnect = static function () use (&$client) {
+    try {
+        $client?->doQuit();
+    } catch (Throwable) {
+    }
+    $client = null;
+};
+$connect = static function () use (&$client) {
+    if (!$client) {
+        $client = new NNTPService;
+        if ($client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) !== true
+            || !is_array($client->selectGroup(GROUP_NAME))) {
+            throw new RuntimeException('NNTP connection failed');
+        }
+    }
+    return $client;
+};
+$decoder = app(YencService::class);
+$probe = static function (string $job) use ($connect, $disconnect, $decoder): array {
+    [$id, $slot, $limit] = json_decode($job, true, 8, JSON_THROW_ON_ERROR);
+    $result = ['mid'=>hash('sha256', $job), 'bytes'=>0, 'entry'=>null];
+    try {
+        $raw = $connect()->conflictBody($id, $limit);
+        if (!$raw) {
+            throw new RuntimeException('Body not available');
+        }
+    } catch (Throwable) {
+        $disconnect();
+        return $result;
+    }
+    $result['bytes'] = strlen($raw);
+    try {
+        $result['entry'] = FamilyProof::evidence($raw, $slot, $decoder);
+    } catch (RuntimeException) {
+        $result['entry'] = 'invalid';
+    }
+    return $result;
+};
+if (($argv[1] ?? '') === '--worker') {
+    // Workers receive only parent-reserved jobs, never touch the checkpoint or commit.
+    try {
+        while (($line = fgets(STDIN, 2048)) !== false) {
+            $job = base64_decode(trim($line), true);
+            if (!$job) {
+                break;
+            }
+            fwrite(STDOUT, json_encode($probe($job), JSON_THROW_ON_ERROR)."\n");
+            fflush(STDOUT);
+        }
+    } finally {
+        $disconnect();
+    }
+    return;
+}
 if (!config('nntmux.german_video_only') || PHP_INT_SIZE < 8
     || !DB::table('usenet_groups')->where('id', 53)->where('name', GROUP_NAME)->where('active', 1)->exists()) {
     throw new RuntimeException('Strict mode or group mismatch');
@@ -94,24 +152,6 @@ $db = new PDO('sqlite:'.$path, null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCE
 $db->exec("CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY, fingerprint TEXT, cursor INTEGER);
     CREATE TABLE IF NOT EXISTS jobs (num INTEGER PRIMARY KEY, mid TEXT UNIQUE, slot INTEGER, bytes INTEGER,
     status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0, proof TEXT)");
-$client = null;
-$disconnect = static function () use (&$client) {
-    try {
-        $client?->doQuit();
-    } catch (Throwable) {
-    }
-    $client = null;
-};
-$connect = static function () use (&$client) {
-    if (!$client) {
-        $client = new NNTPService;
-        if ($client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) !== true
-            || !is_array($client->selectGroup(GROUP_NAME))) {
-            throw new RuntimeException('NNTP connection failed');
-        }
-    }
-    return $client;
-};
 $get = static function ($lo, $hi) use ($connect, $disconnect) {
     for ($i = 0; $i < 3; $i++) {
         try {
@@ -127,7 +167,6 @@ $get = static function ($lo, $hi) use ($connect, $disconnect) {
     throw new RuntimeException('Overview failed; progress retained');
 };
 $budget = new FamilyProof;
-$decoder = app(YencService::class);
 $parser = new HeaderParser;
 try {
     $row = $get($num, $num)[0];
@@ -188,41 +227,48 @@ try {
         throw new RuntimeException("Candidate set changed ($count), no merge");
     }
     $update = $db->prepare('UPDATE jobs SET status=?, proof=?, attempts=attempts+1 WHERE num=?');
-    $jobs = $db->prepare("SELECT * FROM jobs WHERE status='pending' ORDER BY attempts,abs(num-?),num LIMIT 200");
-    $jobs->execute([$num]);
-    $failures = 0;
-    foreach ($jobs->fetchAll(PDO::FETCH_ASSOC) as $job) {
-        $limit = $budget->reserve((int) $job['bytes']);
-        if ($limit <= 0) {
-            break;
-        }
-        try {
-            $raw = $connect()->conflictBody($job['mid'], $limit);
-            if (!$raw) {
-                throw new RuntimeException('Body not available');
+    $server = config('nntmux_nntp.use_alternate_nntp_server') ? 'alternate' : 'main';
+    $width = (int) config("nntmux_nntp.{$server}_nntp_connections") >= 50 && function_exists('proc_open') ? 4 : 1;
+    $pool = new ArticlePool($width, [PHP_BINARY, __FILE__, '--worker']);
+    $jobs = FamilyProof::candidates($db, $anchor['size']);
+    $failures = $parallel = $checked = $received = 0;
+    try {
+        foreach ($budget->batches($jobs, $width) as $batch) {
+            $results = $pool->fetch($batch, $probe);
+            $parallel += (int) (count($batch) > 1);
+            $db->beginTransaction();
+            foreach ($batch as $index => $job) {
+                [, $position, $limit, $number] = json_decode($job, true, 8, JSON_THROW_ON_ERROR);
+                $result = $results[$index];
+                $e = $result['entry'];
+                if ($result['mid'] !== hash('sha256', $job) || $result['bytes'] > $limit
+                    || (is_array($e) && $e['slot'] !== $position)) {
+                    throw new RuntimeException('Unexpected worker response');
+                }
+                $received += $result['bytes'];
+                $checked++;
+                if ($e === null) {
+                    $failures++;
+                    $update->execute(['pending', null, $number]);
+                    continue;
+                }
+                $status = 'invalid';
+                if (is_array($e)) {
+                    $status = $anchor['identity'] === $e['identity'] && $anchor['size'] === $e['size'] ? 'match' : 'different';
+                }
+                $update->execute([$status, $status === 'match' ? json_encode($e, JSON_THROW_ON_ERROR) : null, $number]);
             }
-        } catch (Throwable) {
-            $disconnect();
-            $update->execute(['pending', null, $job['num']]);
-            if (++$failures >= 3) {
+            $db->commit();
+            if ($failures >= 3) {
                 break;
             }
-            continue;
         }
-        try {
-            $e = FamilyProof::evidence($raw, (int) $job['slot'], $decoder);
-            $matches = $anchor['identity'] === $e['identity'] && $anchor['size'] === $e['size'];
-            $status = $matches ? 'match' : 'different';
-            $proof = $matches ? json_encode($e, JSON_THROW_ON_ERROR) : null;
-        } catch (RuntimeException) {
-            $status = 'invalid';
-            $proof = null;
-        }
-        unset($raw);
-        $update->execute([$status, $proof, $job['num']]);
+    } finally {
+        $pool->close();
     }
     $stats = $db->query('SELECT status, COUNT(*) FROM jobs GROUP BY status')->fetchAll(PDO::FETCH_KEY_PAIR);
-    echo 'FamilyScan '.json_encode(['candidates'=>$count, 'reserved'=>$budget->used(), 'failed'=>$failures, 'status'=>$stats]).PHP_EOL;
+    echo 'FamilyScan '.json_encode(['candidates'=>$count, 'reserved'=>$budget->used(), 'failed'=>$failures,
+        'width'=>$width, 'parallel_batches'=>$parallel, 'attempted'=>$checked, 'body_bytes'=>$received, 'status'=>$stats]).PHP_EOL;
     if (($stats['pending'] ?? 0) > 0 || ($stats['match'] ?? 0) !== 260 || ($stats['invalid'] ?? 0) > 0
         || ($stats['excluded'] ?? 0) > 0) {
         echo "No merge: incomplete, ambiguous or excluded articles\n";
