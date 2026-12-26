@@ -102,11 +102,22 @@ class ReleaseCreationService
         );
         $releaseGroupIds = $this->loadReleaseGroupIds($collections);
         $payload = [];
+        $episodeFiles = [];
+        $seriesHints = [];
         if (config('nntmux.german_video_only') && $collections !== []) {
             $files = DB::table('binaries')->whereIn('collections_id', array_column($collections, 'id'))
-                ->select(['collections_id', 'name', 'partsize'])->cursor();
+                ->select(['collections_id', 'name', 'partsize', 'totalparts', 'currentparts'])->cursor();
             foreach ($files as $file) {
                 if (! GermanVideo::auxiliary((string) $file->name)) {
+                    $id = $file->collections_id;
+                    $series = GermanVideo::trackedSeries((string) $file->name);
+                    if ($series !== null) {
+                        $seriesHints[$id][$series] = true;
+                    }
+                    // A second payload always invalidates the single-file fallback.
+                    $episodeFiles[$id] = isset($payload[$id]) || $series === null ? null : GermanVideo::episodeFile(
+                        (string) $file->name, (int) $file->partsize, (int) $file->totalparts, (int) $file->currentparts
+                    );
                     $payload[$file->collections_id] = ($payload[$file->collections_id] ?? 0) + (int) $file->partsize;
                 }
             }
@@ -245,6 +256,23 @@ class ReleaseCreationService
 
             $searchName = ! empty($cleanedName) ? Utf8::clean($cleanedName) : $cleanRelName;
             $predbIdInt = (int) $preID;
+            $determinedCategory = null;
+            $episode = $episodeFiles[$collection->id] ?? null;
+            if ($episode !== null && $predbIdInt === 0 && $this->isOpaqueRandomToken($searchName)
+                && ! preg_match('~(?:s\d+e\d+|\d+x\d+|passwort|password|encrypted)~i', (string) $collection->subject)) {
+                $determinedCategory = $categorize->determineCategory(
+                    $collection->groups_id, $cleanedName, $fromName, sourceName: (string) $collection->subject
+                );
+                if ((int) ($determinedCategory['categories_id'] ?? 0) === Category::OTHER_HASHED) {
+                    $fileCategory = GermanVideo::seriesCategory(Category::OTHER_MISC, $episode, (string) $collection->subject);
+                    if (GermanVideo::allows($fileCategory, $episode, (string) $collection->subject,
+                        (int) $payload[$collection->id], (int) $collection->totalfiles, (string) $collection->gname, (int) $passwordStatus)) {
+                        $searchName = $episode;
+                        $properName = true;
+                        $determinedCategory['categories_id'] = $fileCategory;
+                    }
+                }
+            }
 
             [$dupeCheck, $dupeReason] = $this->releaseDuplicateFinder->findDuplicate(
                 $cleanRelName,
@@ -254,7 +282,7 @@ class ReleaseCreationService
             );
 
             if ($dupeCheck === null) {
-                $determinedCategory = $categorize->determineCategory(
+                $determinedCategory ??= $categorize->determineCategory(
                     $collection->groups_id,
                     $cleanedName,
                     $fromName,
@@ -299,6 +327,13 @@ class ReleaseCreationService
                             [(int) $collection->id], 'German video filter', $echoCLI
                         );
                         $filtered++;
+                        if ($reason === 'hashed') {
+                            foreach (array_keys($seriesHints[$collection->id] ?? []) as $hint) {
+                                $metrics->count('Hashed Dateihinweis', (int) $collection->groups_id, $hint);
+                            }
+                            $metrics->count('Hashed Nutzdatei', (int) $collection->groups_id,
+                                $episode === null ? 'Kein eindeutiger Episodenname' : 'Widerspruch oder Filter');
+                        }
                         $metrics->admission((int) $collection->groups_id, $reason, $searchName, (string) $collection->subject);
                     }
 

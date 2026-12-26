@@ -42,6 +42,30 @@ final class GermanVideo
         return preg_match('~\.(?:nfo|sfv|par2?|srr|nzb(?:\.gz)?|md5|sha256|txt|jpe?g|png|srt|sub|idx|ass)(?=["\s\]\)]|$)|(?<![a-z0-9])(?:samples?|trailers?)(?![a-z0-9])~i', $subject) === 1;
     }
 
+    /** A single complete, explicitly named video can identify an opaque post.
+     * The caller still checks the original subject, group, size and password. */
+    public static function episodeFile(string $header, int $bytes, int $parts, int $received): ?string
+    {
+        if ($bytes < 100_000_000 || $parts < 1 || $parts !== $received || self::auxiliary($header)
+            || self::titleDecision(Category::TV_OTHER, $header, '') !== 'accepted') {
+            return null;
+        }
+        $file = trim($header);
+        if (preg_match('~^[^"]*"([^"]+)"(?:\s+(?:yEnc|\d+(?:\s+bytes)?))*\s*$~iD', $file, $match)) {
+            $file = $match[1];
+        }
+        if (strlen($file) > 250 || preg_match('~[[:cntrl:]"/\\\\]~', $file)
+            || ! preg_match('~^((?:family[ ._-]*guy|one[ ._-]*piece)[ ._-]+(?:s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,3})[ ._-]+.+)\.(?:mkv|mp4|avi)$~iD', $file, $match)
+            || preg_match('~\b(?:password|passwort|encrypted|xxx|subbed|subs|omu|english[ ._-]+only)\b~i', str_replace('_', '.', $header))
+            || preg_match_all('~(?<![a-z0-9])(?:s\d{1,2}e\d{1,4}|\d{1,2}x\d{1,3})(?![a-z0-9])~i', $header) !== 1) {
+            return null;
+        }
+        $name = $match[1];
+        $category = self::seriesCategory(Category::OTHER_MISC, $name, '');
+
+        return $category !== Category::OTHER_MISC && self::titleDecision($category, $name, '') === 'accepted' ? $name : null;
+    }
+
     /** Fixed diagnostic keys, never use arbitrary title text as a metric. */
     public static function trackedSeries(string $title): ?string
     {

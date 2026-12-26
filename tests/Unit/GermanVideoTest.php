@@ -10,6 +10,22 @@ use PHPUnit\Framework\TestCase;
 
 final class GermanVideoTest extends TestCase
 {
+    public function test_complete_episode_file_needs_its_own_strict_evidence(): void
+    {
+        $name = 'Family.Guy.S22E03.German.DL.1080p.WEB-DL';
+        $file = $name.'.mkv';
+        self::assertSame($name, GermanVideo::episodeFile($file, 200000000, 20, 20));
+        self::assertSame($name, GermanVideo::episodeFile('[1/2] "'.$file.'" yEnc', 200000000, 20, 20));
+        foreach (['Family.Guy.S22E03.1080p.mkv', 'Family.Guy.S22E03.German.Subs.1080p.mkv',
+            $file.'.par2', $name.'.rar', $name.'.sample.mkv', $name.'.S22E04.mkv',
+            $name.'.xxx.mp4', $name.'.tonspur.mkv', $name.'.password.mkv', 'opaque.German.1080p.mkv'] as $bad) {
+            self::assertNull(GermanVideo::episodeFile($bad, 200000000, 20, 20), $bad);
+        }
+        self::assertNull(GermanVideo::episodeFile($file, 200000000, 20, 19));
+        self::assertNull(GermanVideo::episodeFile($file, 200000000, 0, 0));
+        self::assertNull(GermanVideo::episodeFile($file, 99999999, 20, 20));
+    }
+
     public function test_series_metrics_only_use_fixed_keys_and_preserve_totals(): void
     {
         $stats = new \App\Support\VideoFilterStats;
