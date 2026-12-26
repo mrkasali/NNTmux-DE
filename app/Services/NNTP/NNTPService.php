@@ -791,14 +791,21 @@ class NNTPService extends NntpClient
         return $raw ? $this->readRawBody() : $this->readBody();
     }
 
-    public function conflictBody(string $id): ?string
+    private ?int $repairReadLimit = null;
+
+    public function conflictBody(string $id, int $limit = 2105344): ?string
     {
         if (!preg_match('/\A<?[^<>\s@]+@[^<>\s@]+>?\z/D', $id)) {
             return null;
         }
-        $raw = $this->_getMessageByMessageID($id, true);
+        $this->repairReadLimit = min(2105344, max(1, $limit));
+        try {
+            $raw = $this->_getMessageByMessageID($id, true);
 
-        return is_string($raw) ? $raw : null;
+            return is_string($raw) ? $raw : null;
+        } finally {
+            $this->repairReadLimit = null;
+        }
     }
 
     /**
@@ -1111,10 +1118,18 @@ class NNTPService extends NntpClient
         $body = '';
         $line = '';
         $socket = $this->_socket;
+        $remaining = $this->repairReadLimit;
         while (! feof($socket)) {
-            $fragment = fgets($socket, 8192);
+            if ($remaining === 0) {
+                fclose($socket);
+                throw new \LengthException('Repair BODY exceeded reservation');
+            }
+            $fragment = fgets($socket, $remaining === null ? 8192 : min(8192, $remaining + 1));
             if ($fragment === false) {
                 return $this->throwError('Failed to read line from socket.', null);
+            }
+            if ($remaining !== null) {
+                $remaining -= strlen($fragment);
             }
             $line .= $fragment;
             if (! str_ends_with($line, "\n")) {

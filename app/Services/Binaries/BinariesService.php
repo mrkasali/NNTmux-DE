@@ -7,6 +7,7 @@ namespace App\Services\Binaries;
 use App\Models\UsenetGroup;
 use App\Services\Configuration\ProcessingRuntimeStateRepository;
 use App\Services\NNTP\NNTPService;
+use App\Services\Yenc\RepairBatch;
 use App\Support\VideoFilterStats;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -34,8 +35,8 @@ class BinariesService
 
     private ?NNTPService $nntp = null;
 
-    private int $probeBytes = 0;
-    private int $probeCount = 0;
+    private ?RepairBatch $repairBatch = null;
+    private array $deferred = [];
 
     private ProcessingRuntimeStateRepository $runtimeState;
 
@@ -406,20 +407,28 @@ class BinariesService
 
             // Probe only selected repair articles, after the storage transaction
             // and its advisory lock have both ended. Never trust an XOVER field.
-            if ($partRepair && $conflicts && config('nntmux.german_video_only')
-                && $groupMySQL['name'] === 'alt.binaries.hdtv.german') {
+            if ($partRepair && $conflicts && $this->repairBatch !== null) {
+                $candidates = [];
                 foreach ($parseResult['headers'] as $candidate) {
                     $number = (int) $candidate['Number'];
                     if (!isset($conflicts[$number], $repairedNumbers[$number])) {
                         continue;
                     }
-                    $result = $this->isolateConflict($candidate, $groupMySQL, $conflicts[$number][2]);
+                    $candidates[$number] = $candidate;
+                }
+                foreach ($this->repairBatch->check($candidates, $conflicts) as $number => $result) {
+                    if (preg_match('/\A[a-f0-9]{64}\z/', $result)) {
+                        $result = $this->isolateConflict($candidates[$number], $groupMySQL, $result);
+                    }
+                    if ($result === 'Prueflimit') {
+                        $this->deferred[$number] = true;
+                    }
                     VideoFilterStats::event('yEnc Zuordnung', $groupId, $result);
                     if ($result === 'Separat bestaetigt') {
                         $headersNotInserted = array_diff($headersNotInserted, [$number]);
                     }
-                    // Budget limits, transport and DB failures must not trigger
-                    // early retirement. Normal bounded repair retries still apply.
+                    // Only inconclusive results qualify for repeat detection.
+                    // Deferred requests are also excluded from attempt charging.
                     if ($result !== 'Nicht eindeutig') {
                         unset($conflicts[$number]);
                     }
@@ -452,7 +461,9 @@ class BinariesService
                 $skipped = $this->notYEnc + $this->headersBlackListed;
                 $repairStats->count('Reparatur', $groupId, 'Gefiltert', $skipped);
                 $repairStats->count('Reparatur', $groupId, 'Ohne Speicherfehler verarbeitet', count($retired) - $skipped);
-                $repairStats->count('Reparatur', $groupId, 'Speicherfehler', count($headersNotInserted));
+                $held = array_intersect($headersNotInserted, array_keys($this->deferred));
+                $repairStats->count('Reparatur', $groupId, 'Zurueckgestellt', count($held));
+                $repairStats->count('Reparatur', $groupId, 'Speicherfehler', count($headersNotInserted) - count($held));
                 $repairStats->flush();
             }
         }
@@ -493,25 +504,10 @@ class BinariesService
         return $returnArray;
     }
 
-    private function isolateConflict(array $header, array $group, int $stored): string
+    private function isolateConflict(array $header, array $group, string $key): string
     {
-        $bytes = (int) $header['Bytes'];
-        if ($bytes < 1 || $bytes > 2097152 || $this->probeCount >= 35 || $this->probeBytes + $bytes > 67108864) {
-            return 'Prueflimit';
-        }
-        $this->probeCount++;
-        $this->probeBytes += $bytes;
         try {
             $id = trim($header['Message-ID']);
-            $raw = $this->getNntp()->conflictBody($id);
-            if ($raw === null || $raw === '') {
-                return 'Abruf fehlgeschlagen';
-            }
-            $this->probeBytes += max(0, strlen($raw) - $bytes);
-            $key = \App\Services\Yenc\TotalConflict::isolationKey($header, (int) $group['id'], $stored, $raw, app(\App\Services\YencService::class));
-            if ($key === null) {
-                return 'Nicht eindeutig';
-            }
             $header['_verifiedYencKey'] = $key;
             if ($this->headerStorage->store([$header], $group, false) !== []) {
                 return 'Speicherfehler';
@@ -539,7 +535,7 @@ class BinariesService
      */
     public function partRepair(array $groupArr): void
     {
-        $this->probeBytes = $this->probeCount = 0;
+        $this->deferred = [];
         $missingParts = $this->missedPartHandler->getMissingParts($groupArr['id']);
         $missingCount = \count($missingParts);
 
@@ -556,17 +552,32 @@ class BinariesService
         // Group into continuous ranges
         $ranges = $this->groupMissingPartsIntoRanges($missingParts);
 
-        // Download missing parts in ranges
-        foreach ($ranges as $range) {
-            if ($this->config->echoCli) {
-                echo \chr(random_int(45, 46)).PHP_EOL;
+        if ((int) $groupArr['id'] === 53 && $groupArr['name'] === 'alt.binaries.hdtv.german' && config('nntmux.german_video_only')) {
+            $server = config('nntmux_nntp.use_alternate_nntp_server') ? 'alternate' : 'main';
+            $this->repairBatch = new RepairBatch((int) config("nntmux_nntp.{$server}_nntp_connections"));
+        }
+        try {
+            foreach ($ranges as $range) {
+                if ($this->config->echoCli) {
+                    echo \chr(random_int(45, 46)).PHP_EOL;
+                }
+                $this->scan($groupArr, $range['partfrom'], $range['partto'], 'partrepair', $range['partlist']);
             }
-
-            $this->scan($groupArr, $range['partfrom'], $range['partto'], 'partrepair', $range['partlist']);
+        } finally {
+            if ($this->repairBatch !== null) {
+                $this->repairBatch->close();
+                $metrics = new VideoFilterStats;
+                foreach ($this->repairBatch->metrics() as $label => $value) {
+                    $metrics->count('yEnc Pool', (int) $groupArr['id'], $label, $value);
+                }
+                $metrics->flush();
+                $this->repairBatch = null;
+            }
         }
 
         // Do not charge unrelated articles enqueued during a long NNTP fetch.
-        $remainingCount = $this->missedPartHandler->chargeSelected((int) $groupArr['id'], array_column($missingParts, 'numberid'));
+        $attempted = array_diff(array_column($missingParts, 'numberid'), array_keys($this->deferred));
+        $remainingCount = count($this->deferred) + $this->missedPartHandler->chargeSelected((int) $groupArr['id'], $attempted);
 
         if ($this->config->echoCli) {
             cli()->primary(PHP_EOL.number_format($missingCount - $remainingCount).' repair requests retired (including filtered headers).');
