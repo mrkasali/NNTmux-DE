@@ -512,13 +512,13 @@ class NzbImportService
         }
 
         $categoryMetadata = [];
+        $sourceIds = [];
         foreach ($nzbXML->head->meta ?? [] as $meta) {
-            if (mb_strtolower(trim((string) $meta['type'])) !== 'category') {
-                continue;
-            }
-
+            $type = mb_strtolower(trim((string) $meta['type']));
             $value = trim((string) $meta);
-            if ($value !== '') {
+            if ($type === 'categoryid' && $value !== '') {
+                $sourceIds[] = $value;
+            } elseif ($type === 'category' && $value !== '') {
                 $categoryMetadata[] = $value;
             }
         }
@@ -533,6 +533,19 @@ class NzbImportService
         $resolvedCategoryIds = [];
 
         foreach ($categoryMetadata as $value) {
+            // External IDs are provider-specific. Only translate known path/ID pairs.
+            $sourceId = match (preg_replace('/\s*([>-])\s*/', '$1', strtolower($value))) {
+                'tv-de>hd' => '5140',
+                'tv>hd' => '5040',
+                default => null,
+            };
+            if ($sourceId !== null) {
+                if (array_unique($sourceIds) !== [$sourceId]) {
+                    return null;
+                }
+                $value = (string) Category::TV_HD;
+            }
+
             if (ctype_digit($value)) {
                 $matchingCategories = $activeCategories->filter(
                     static fn (Category $category): bool => $category->id === (int) $value

@@ -263,6 +263,27 @@ final class NzbImportServiceTest extends TestCase
         ));
     }
 
+    public function test_tv_hd_paths_require_matching_external_ids_and_an_active_local_category(): void
+    {
+        $this->insertCategory(2040, 'HD', Category::STATUS_ACTIVE);
+        $this->insertCategory(5040, 'HD', Category::STATUS_ACTIVE);
+        $de = '<meta type="category">TV - DE &gt; HD</meta>';
+        $hd = '<meta type="category">TV &gt; HD</meta>';
+        $deId = '<meta type="categoryid">5140</meta>';
+        $hdId = '<meta type="CATEGORYID">5040</meta>';
+
+        $this->assertSame(Category::TV_HD, $this->resolveNzbCategory($de.$deId));
+        $this->assertSame(Category::TV_HD, $this->resolveNzbCategory($hdId.$hd));
+        $this->assertNull($this->resolveNzbCategory($deId));
+        $this->assertNull($this->resolveNzbCategory($hd));
+        $this->assertNull($this->resolveNzbCategory($de.$hdId));
+        $this->assertNull($this->resolveNzbCategory($de.$deId.$hdId));
+        $this->assertNull($this->resolveNzbCategory($hd.$hdId.'<meta type="category">2040</meta>'));
+
+        Category::query()->whereKey(Category::TV_HD)->update(['status' => Category::STATUS_INACTIVE]);
+        $this->assertNull($this->resolveNzbCategory($de.$deId));
+    }
+
     public function test_nzb_category_metadata_rejects_unknown_inactive_disabled_and_ambiguous_values(): void
     {
         $this->insertCategory(2040, 'HD', Category::STATUS_ACTIVE);
