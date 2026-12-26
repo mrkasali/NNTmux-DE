@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Yenc;
 
-use App\Services\Binaries\{CrossPostOwnership, HeaderParser, PartHandler, WantedPace};
+use App\Services\Binaries\{BinaryHandler, CrossPostOwnership, HeaderParser, PartHandler, WantedPace};
 use App\Services\CollectionsCleaningService;
 use App\Services\NNTP\NNTPService;
 use App\Support\SubjectFileCounter;
@@ -15,6 +15,22 @@ use Illuminate\Support\Facades\{DB, Redis, Schema};
 final class ConflictJournal
 {
     public const GROUP = 'alt.binaries.tv.deutsch';
+    public const HDTV = 'alt.binaries.hdtv.german';
+    public const GROUPS = [self::HDTV, self::GROUP, 'alt.binaries.tv.german', 'alt.binaries.anime.german'];
+
+    /** Each invocation uses a single group, lock and BODY reservation pool. */
+    public static function rotation(array $active): array
+    {
+        $order = [self::HDTV, self::GROUP, self::HDTV, self::GROUPS[2], self::HDTV, self::GROUP, self::GROUPS[3]];
+        return array_values(array_intersect($order, $active));
+    }
+
+    public static function accepts(array $record, ?object $file, string $subject): bool
+    {
+        return in_array(TvConflicts::compare($record, $file, $subject),
+            ['same_file_number_different_subject', 'same_subject_different_total'], true);
+    }
+
     private const TABLE = 'de_segment_conflicts';
     private const CURSOR = 'de_segment_replay';
 
@@ -82,37 +98,36 @@ final class ConflictJournal
         return $indexed;
     }
 
-    /** Rebuild the same collection and numbered-file identity as normal storage.
+    /** Rebuild the same collection and binary identity as normal storage.
      * Never create a collection just because a historical subject looks similar. */
-    private static function find(int $gid, array $rows): array
+    private static function find(int $gid, string $groupName, array $rows): array
     {
         $owner = new CrossPostOwnership;
         $cleaner = new CollectionsCleaningService;
         $keys = $numbers = $byNumber = $clean = [];
-        foreach ((new HeaderParser)->parse($rows, self::GROUP)['headers'] as $header) {
+        foreach ((new HeaderParser)->parse($rows, $groupName)['headers'] as $header) {
             $subject = $header['matches'][1];
             $counter = SubjectFileCounter::parse($subject);
-            if (($counter['filenumber'] ?? 0) < 1 || PartHandler::validationError($header) !== null
-                || !$owner->isOwnedBy($header, self::GROUP)) {
+            if (PartHandler::validationError($header) !== null
+                || !$owner->isOwnedBy($header, $groupName)) {
                 continue;
             }
-            $name = $clean[$subject] ??= $cleaner->collectionsCleaner($subject, self::GROUP)['name'];
-            $hash = sha1($name.$counter['totalfiles'], true);
+            $name = $clean[$subject] ??= $cleaner->collectionsCleaner($subject, $groupName)['name'];
+            $hash = sha1($name.($counter['totalfiles'] ?? 0), true);
             $keys[$hash] = $hash;
-            $numbers[$counter['filenumber']] = true;
-            $byNumber[(int) $header['Number']] = [$hash.':'.$counter['filenumber'], $header];
+            $identity = hex2bin(BinaryHandler::identityHash($header, (int) ($counter['filenumber'] ?? 0)));
+            $numbers[$identity] = true;
+            $byNumber[(int) $header['Number']] = [$hash.$identity, $header];
         }
         $files = [];
         foreach (array_chunk($keys, 250) as $hashes) {
             $matches = DB::table('collections as c')->join('binaries as b', 'b.collections_id', '=', 'c.id')
                 ->where('c.groups_id', $gid)->whereIn('c.collectionhash', $hashes)
-                ->whereIn('b.filenumber', array_keys($numbers))
+                ->whereIn('b.binaryhash', array_keys($numbers))
                 ->get(['c.collectionhash','b.id','b.name','b.filenumber','b.totalparts','b.binaryhash']);
             foreach ($matches as $file) {
-                $key = $file->collectionhash.':'.$file->filenumber;
-                if ($file->binaryhash === md5('file:'.$file->filenumber, true)) {
-                    $files[$key] = isset($files[$key]) ? false : $file;
-                }
+                $key = $file->collectionhash.$file->binaryhash;
+                $files[$key] = isset($files[$key]) ? false : $file;
             }
         }
         $result = [];
@@ -122,31 +137,31 @@ final class ConflictJournal
                 continue;
             }
             $record = [(int) $file->id, (int) $file->totalparts, (int) $header['matches'][2], (int) $header['matches'][3]];
-            if (TvConflicts::compare($record, $file, $header['Subject']) === 'same_file_number_different_subject') {
+            if (self::accepts($record, $file, $header['Subject'])) {
                 $result[$n] = $record;
             }
         }
         return $result;
     }
 
-    public static function run(int $gid, bool $initialize, bool $diagnose = false): array
+    public static function run(int $gid, bool $initialize, bool $diagnose = false, string $groupName = self::GROUP): array
     {
-        if (!config('nntmux.german_video_only')) {
+        if (!config('nntmux.german_video_only') || !in_array($groupName, self::GROUPS, true)) {
             throw new \LogicException('Strict filter required');
         }
         $group = DB::table('usenet_groups')->where('id', $gid)->where('active', 1)
-            ->where('name', self::GROUP)->first(['first_record','last_record']);
+            ->where('name', $groupName)->first(['first_record','last_record']);
         if (!$group || $group->first_record < 1 || $group->last_record < $group->first_record) {
             throw new \RuntimeException('Missing local coverage');
         }
         if ($initialize) {
             self::install();
-            DB::table(self::CURSOR)->insertOrIgnore(['gid'=>$gid, 'low'=>$group->first_record,
-                'high'=>$group->last_record, 'position'=>$group->last_record]);
         }
         $cursor = DB::table(self::CURSOR)->where('gid', $gid)->first();
         if (!$cursor) {
-            throw new \RuntimeException('Journal is not initialized');
+            DB::table(self::CURSOR)->insertOrIgnore(['gid'=>$gid, 'low'=>$group->first_record,
+                'high'=>$group->last_record, 'position'=>$group->last_record]);
+            $cursor = DB::table(self::CURSOR)->where('gid', $gid)->firstOrFail();
         }
         $seed = [];
         foreach (Redis::connection()->lrange('de:totals:v1:'.$gid, 0, 255) as $entry) {
@@ -176,12 +191,15 @@ final class ConflictJournal
         try {
             $ready = WantedPace::network(static fn () =>
                 $client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) === true
-                && is_array($client->selectGroup(self::GROUP)));
+                && is_array($client->selectGroup($groupName)));
             if (!$ready) {
                 throw new \RuntimeException('NNTP');
             }
             $start = hrtime(true);
-            for ($i = 0; !$diagnose && $i < ($initialize ? 16 : 3) && hrtime(true)-$start < 30000000000; $i++) {
+            $backlog = DB::table(self::TABLE)->where('gid', $gid)->where('state', 'pending')
+                ->offset(199)->first(['id']);
+            $blocks = $backlog ? 1 : ($initialize ? 8 : 3);
+            for ($i = 0; !$diagnose && $i < $blocks && hrtime(true)-$start < 10000000000; $i++) {
                 $window = self::window((int) $cursor->low, (int) $cursor->high, (int) $cursor->position);
                 if (!$window) {
                     break;
@@ -193,7 +211,7 @@ final class ConflictJournal
                 }
                 $stats['headers'] += count($rows);
                 $found = [];
-                foreach (self::find($gid, $rows) as $n => $record) {
+                foreach (self::find($gid, $groupName, $rows) as $n => $record) {
                     $found[] = [$n, ...$record];
                 }
                 $stats['reconstructed'] += self::save($gid, $found, 'replay');
@@ -206,9 +224,9 @@ final class ConflictJournal
             // Share one pass between newly ingested articles and historical work.
             $base = DB::table(self::TABLE)->where('gid', $gid)->where('state', 'pending');
             $recent = (clone $base)->where('origin', 'live')->where('attempts', 0)
-                ->orderByDesc('id')->limit(32)->get();
+                ->orderByDesc('id')->limit(40)->get();
             $queue = $diagnose ? $legacy : $legacy->concat($recent)
-                ->concat($base->orderBy('attempts')->orderBy('id')->limit(68)->get())->unique('id')->values();
+                ->concat($base->orderBy('attempts')->orderBy('id')->limit(RepairBatch::LIMIT)->get())->unique('id')->take(RepairBatch::LIMIT)->values();
             $counts = DB::table(self::TABLE)->where('gid', $gid)->whereIn('article', $queue->pluck('article'))
                 ->selectRaw('article, COUNT(*) AS variants')->groupBy('article')->pluck('variants','article');
             $pending = [];
@@ -236,7 +254,7 @@ final class ConflictJournal
                     $ranges = $priority + $ranges;
                 }
             }
-            foreach (array_slice($ranges, 0, $diagnose ? 16 : 5, true) as $lo => $hi) {
+            foreach (array_slice($ranges, 0, $diagnose ? 16 : 8, true) as $lo => $hi) {
                 $rows = $fetch($lo, $hi);
                 foreach ($pending as $n => $record) {
                     if ($n >= $lo && $n <= $hi) {
@@ -252,13 +270,14 @@ final class ConflictJournal
         }
 
         if ($requested) {
-            $current = self::find($gid, $overview);
+            $current = self::find($gid, $groupName, $overview);
             $eligible = array_filter($requested, static fn ($r, $n) => ($current[$n] ?? null) === $r, ARRAY_FILTER_USE_BOTH);
             $repair = new TvConflictRepair;
             if ($eligible) {
-                $stats['repair'] = $repair->run(['id'=>$gid, 'name'=>self::GROUP], $eligible,
+                $stats['repair'] = $repair->run(['id'=>$gid, 'name'=>$groupName], $eligible,
                     array_values(array_intersect_key($overview, $eligible)), true);
             }
+            $updates = [];
             foreach ($requested as $n => $_) {
                 $reason = $repair->results[$n] ?? (isset($overview[$n]) ? 'changed' : 'missing');
                 if ($reason === 'Prueflimit') {
@@ -269,7 +288,13 @@ final class ConflictJournal
                     $label = $state['state'];
                     $stats['legacy_results'][$label] = ($stats['legacy_results'][$label] ?? 0) + 1;
                 }
-                DB::table(self::TABLE)->where('id', $ids[$n]->id)->update($state);
+                $updates[$state['state']][$state['attempts']][] = $ids[$n]->id;
+            }
+            foreach ($updates as $label => $batches) {
+                foreach ($batches as $attempts => $batchIds) {
+                    DB::table(self::TABLE)->where('gid', $gid)->whereIn('id', $batchIds)
+                        ->update(['state'=>$label, 'attempts'=>$attempts]);
+                }
             }
         }
         $stats['states'] = DB::table(self::TABLE)->where('gid', $gid)->selectRaw('state, COUNT(*) AS amount')

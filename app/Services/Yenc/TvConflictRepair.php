@@ -42,7 +42,7 @@ final class TvConflictRepair
         $this->results = [];
         $id = (int) $group['id'];
         $name = $group['name'];
-        if (!config('nntmux.german_video_only') || $name !== 'alt.binaries.tv.deutsch' || !$id) {
+        if (!config('nntmux.german_video_only') || !in_array($name, ConflictJournal::GROUPS, true) || !$id) {
             throw new \LogicException('Unexpected group or filter');
         }
         $owner = new CrossPostOwnership;
@@ -57,7 +57,7 @@ final class TvConflictRepair
             $record = $records[$n] ?? null;
             if (!$record || PartHandler::validationError($header) !== null || !$owner->isOwnedBy($header, $name)
                 || !preg_match('/\A(?:<[^<>\s@]+@[^<>\s@]+>|[^<>\s@]+@[^<>\s@]+)\z/', trim($header['Message-ID']))
-                || TvConflicts::compare($record, $files[$record[0]] ?? null, $header['Subject']) !== 'same_file_number_different_subject') {
+                || !ConflictJournal::accepts($record, $files[$record[0]] ?? null, $header['Subject'])) {
                 continue;
             }
             $conflicts[$n] = [$n, ...$record];
@@ -94,10 +94,11 @@ final class TvConflictRepair
             return $stats;
         }
         $storage = new HeaderStorageService;
+        $existingSlots = self::slots($id, $usable, $headers);
         $pending = [];
         foreach ($usable as $n => $key) {
             $header = $headers[$n];
-            $existing = self::slot($id, $key, $header);
+            $existing = $existingSlots[$n] ?? null;
             if ($existing !== null) {
                 $label = $existing ? 'already_present' : 'occupied';
                 $this->results[$n] = $label;
@@ -110,8 +111,9 @@ final class TvConflictRepair
         }
         if ($pending) {
             $storage->store(array_values($pending), $group, false);
+            $confirmed = self::slots($id, array_intersect_key($usable, $pending), $pending);
             foreach ($pending as $n => $header) {
-                if (self::slot($id, $usable[$n], $header) === true) {
+                if (($confirmed[$n] ?? false) === true) {
                     $this->results[$n] = 'written';
                     $stats['written']++;
                 }
@@ -121,15 +123,36 @@ final class TvConflictRepair
         return $stats;
     }
 
-    private static function slot(int $group, string $key, array $header): ?bool
+    /** Missing slots remain absent. Any duplicate row or identity mismatch blocks the slot. */
+    public static function matchSlots(array $wanted, array $headers, iterable $rows): array
     {
-        $row = DB::table('collections as c')->join('binaries as b', 'b.collections_id', '=', 'c.id')
+        $found = [];
+        foreach ($rows as $row) {
+            $n = $wanted[$row->collectionhash][(int) $row->partnumber] ?? null;
+            if ($n === null) {
+                continue;
+            }
+            $header = $headers[$n];
+            $found[$n] = !isset($found[$n]) && (int) $row->number === (int) $header['Number']
+                && (int) $row->totalparts === (int) $header['matches'][3]
+                && $row->messageid === trim($header['Message-ID']);
+        }
+        return $found;
+    }
+
+    private static function slots(int $group, array $keys, array $headers): array
+    {
+        $wanted = $numbers = [];
+        foreach ($keys as $n => $key) {
+            $slot = (int) $headers[$n]['matches'][2];
+            $wanted[sha1("\0yenc:".$key, true)][$slot] = $n;
+            $numbers[$slot] = true;
+        }
+        $rows = DB::table('collections as c')->join('binaries as b', 'b.collections_id', '=', 'c.id')
             ->join('parts as p', 'p.binaries_id', '=', 'b.id')
-            ->where('c.groups_id', $group)->where('c.collectionhash', sha1("\0yenc:".$key, true))
-            ->where('p.partnumber', (int) $header['matches'][2])
-            ->first(['p.number','p.messageid','b.totalparts']);
-        return !$row ? null : ((int) $row->number === (int) $header['Number']
-            && (int) $row->totalparts === (int) $header['matches'][3]
-            && $row->messageid === trim($header['Message-ID']));
+            ->where('c.groups_id', $group)->whereIn('c.collectionhash', array_keys($wanted))
+            ->whereIn('p.partnumber', array_keys($numbers))
+            ->get(['c.collectionhash','p.partnumber','p.number','p.messageid','b.totalparts']);
+        return self::matchSlots($wanted, $headers, $rows);
     }
 }

@@ -109,6 +109,44 @@ final class TvConflictsTest extends TestCase
         }
     }
 
+    public function test_only_active_video_groups_rotate_with_hdtv_priority(): void
+    {
+        $order = ConflictJournal::rotation([...ConflictJournal::GROUPS, 'alt.binaries.audio']);
+        self::assertCount(7, $order);
+        self::assertSame(3, array_count_values($order)[ConflictJournal::HDTV]);
+        self::assertSame(ConflictJournal::HDTV, $order[0]);
+        self::assertSame([], ConflictJournal::rotation(['alt.binaries.audio']));
+        self::assertSame(['alt.binaries.tv.german'], ConflictJournal::rotation(['alt.binaries.tv.german']));
+        self::assertSame([ConflictJournal::GROUP, ConflictJournal::GROUP], ConflictJournal::rotation([ConflictJournal::GROUP]));
+    }
+
+    public function test_batch_verification_requires_exactly_one_row_and_matching_article(): void
+    {
+        $headers = [10=>['Number'=>10,'matches'=>[3=>12],'Message-ID'=>'<a@host>'],
+            20=>['Number'=>20,'matches'=>[3=>12],'Message-ID'=>'<b@host>']];
+        $wanted = ['a'=>[1=>10], 'b'=>[1=>20]];
+        $a = (object) ['collectionhash'=>'a','partnumber'=>1,'totalparts'=>12,'number'=>10,'messageid'=>'<a@host>'];
+        $b = (object) ['collectionhash'=>'b','partnumber'=>1,'totalparts'=>12,'number'=>20,'messageid'=>'<b@host>'];
+        $match = static fn (...$rows) => TvConflictRepair::matchSlots($wanted, $headers, $rows);
+        self::assertSame([10=>true,20=>true], $match($a, $b));
+        self::assertSame([10=>false], $match($a, $a));
+        self::assertSame([], $match());
+        foreach (['number'=>20, 'messageid'=>'<b@host>', 'totalparts'=>13] as $property=>$value) {
+            $other = clone $a;
+            $other->$property = $value;
+            self::assertSame([10=>false], $match($other));
+        }
+    }
+
+    public function test_matching_subject_still_requires_exact_stored_and_incoming_counters(): void
+    {
+        $file = (object) ['name'=>'Series yEnc', 'filenumber'=>0, 'totalparts'=>9];
+        self::assertTrue(ConflictJournal::accepts([1,9,2,7], $file, 'Series yEnc (2/7)'));
+        self::assertFalse(ConflictJournal::accepts([1,9,2,7], $file, 'Series yEnc (3/7)'));
+        self::assertFalse(ConflictJournal::accepts([1,8,2,7], $file, 'Series yEnc (2/7)'));
+        self::assertFalse(ConflictJournal::accepts([1,9,2,7], $file, 'Other yEnc (2/7)'));
+    }
+
     public function test_events_are_not_files(): void
     {
         [$rows, $stats] = TvConflicts::parse(['6000000002:4:5:2:7','6000000001:4:5:1:7',

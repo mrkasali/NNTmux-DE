@@ -6,6 +6,7 @@ namespace App\Console\Commands;
 
 use App\Services\Binaries\WantedPace;
 use App\Services\NNTP\NNTPService;
+use App\Services\Yenc\ConflictJournal;
 use App\Services\Yenc\TvConflicts;
 use App\Services\Yenc\TvConflictRepair;
 use Illuminate\Support\Facades\Cache;
@@ -17,6 +18,8 @@ use Illuminate\Support\Facades\Redis;
 final class TvConflictReport extends Command
 {
     protected $signature = 'de:tv-konflikte
+        {--group= : Eine aktive deutsche TV-Gruppe für das Journal}
+        {--rotate : Nächste aktive Gruppe mit HDTV-Vorrang}
         {--journal : Offene TV-Konflikte und historische Header prüfen}
         {--diagnose : Frühere unbestätigte Artikel gezielt erneut prüfen}
         {--initialize : Journal anlegen und historische Grenzen einmalig festhalten}
@@ -25,10 +28,14 @@ final class TvConflictReport extends Command
         {--apply : Nur bestätigte Segmente separat speichern}
         {--original46 : Älteste 46 Einträge des unverdrängten Puffers prüfen}
         {--expect= : Erwartete Anzahl Artikel für den Schreibmodus}';
-    protected $description = 'Segmentkonflikte in tv.deutsch prüfen und optional getrennt speichern';
+    protected $description = 'Segmentkonflikte in deutschen TV-Gruppen prüfen und optional getrennt speichern';
 
     public function handle(): int
     {
+        if (($this->option('rotate') || $this->option('group') !== null)
+            && (!$this->option('journal') || ($this->option('rotate') && $this->option('group') !== null))) {
+            return self::FAILURE;
+        }
         if ($this->option('diagnose') && (!$this->option('journal') || $this->option('initialize'))) {
             return self::FAILURE;
         }
@@ -47,7 +54,9 @@ final class TvConflictReport extends Command
             return $this->inspect();
         }
         $lock = Cache::lock('de:tv-conflicts:repair', 7200);
-        if (!$lock->get()) {
+        if ($this->option('group') !== null) {
+            $lock->block(90);
+        } elseif (!$lock->get()) {
             return self::FAILURE;
         }
         try {
@@ -59,8 +68,23 @@ final class TvConflictReport extends Command
 
     private function inspect(): int
     {
-        $group = 'alt.binaries.tv.deutsch';
+        $group = $this->option('group') ?? ConflictJournal::GROUP;
         if (!config('nntmux.german_video_only')) {
+            return self::FAILURE;
+        }
+        if ($this->option('rotate')) {
+            $active = DB::table('usenet_groups')->where('active', 1)->where('first_record', '>', 0)
+                ->whereColumn('last_record', '>=', 'first_record')->whereIn('name', ConflictJournal::GROUPS)
+                ->pluck('name')->all();
+            $order = ConflictJournal::rotation($active);
+            if (!$order) {
+                return self::FAILURE;
+            }
+            $turn = (int) Cache::get('de:journal:rotation', 0) % count($order);
+            $group = $order[$turn];
+            Cache::put('de:journal:rotation', ($turn + 1) % count($order), 86400);
+        }
+        if (!in_array($group, ConflictJournal::GROUPS, true)) {
             return self::FAILURE;
         }
         $id = (int) DB::table('usenet_groups')->where('name', $group)->where('active', 1)->value('id');
@@ -68,11 +92,14 @@ final class TvConflictReport extends Command
             return self::FAILURE;
         }
         if ($this->option('journal')) {
-            $result = \App\Services\Yenc\ConflictJournal::run($id, (bool) $this->option('initialize'), (bool) $this->option('diagnose'));
+            $start = hrtime(true);
+            $result = ConflictJournal::run($id, (bool) $this->option('initialize'), (bool) $this->option('diagnose'), $group);
+            $result['group'] = $group;
+            $result['elapsed_ms'] = (int) ((hrtime(true)-$start)/1000000);
             $this->line('TV-Journal '.json_encode($result, JSON_THROW_ON_ERROR));
             $stats = new \App\Support\VideoFilterStats;
             $stats->count('TV-Journal', $id, 'runs');
-            foreach (['headers','imported','reconstructed'] as $metric) {
+            foreach (['headers','imported','reconstructed','elapsed_ms'] as $metric) {
                 $stats->count('TV-Journal', $id, $metric, $result[$metric]);
             }
             foreach (['requested','verified','written','already_present','ambiguous','unconfirmed'] as $metric) {

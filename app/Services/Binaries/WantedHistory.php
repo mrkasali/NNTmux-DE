@@ -145,11 +145,11 @@ final class WantedHistory
             }
             $jobs = [];
             if (getenv('NNTMUX_DE_JOURNAL') === '1' && config('nntmux.german_video_only')
-                && !in_array('tv-journal', $busy, true) && Cache::add('de:journal:tick', 1, 120)
+                && !in_array('tv-journal', $busy, true) && Cache::add('de:journal:tick', 1, 30)
                 && \Illuminate\Support\Facades\Schema::hasTable('de_segment_replay')
                 && DB::table('de_segment_replay')->exists()) {
                 $jobs['wanted:tv-journal'] = [PHP_BINARY, base_path('artisan'), 'de:tv-konflikte',
-                    '--journal', '--verify', '--apply'];
+                    '--journal', '--verify', '--apply', '--rotate'];
                 if (--$slots === 0) {
                     return $jobs;
                 }

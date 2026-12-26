@@ -79,7 +79,7 @@ final class BinaryHandler
         int $groupId,
         int $fileNumber
     ): ?int {
-        $hash = $this->identityHash($header, $fileNumber);
+        $hash = self::identityHash($header, $fileNumber);
         $articleKey = $this->binaryLookupKey($hash, $collectionId);
 
         // Return cached if already processed
@@ -134,7 +134,7 @@ final class BinaryHandler
             $header = $record['header'];
             $collectionId = (int) $record['collection_id'];
             $fileNumber = (int) $record['file_number'];
-            $hash = $this->identityHash($header, $fileNumber);
+            $hash = self::identityHash($header, $fileNumber);
             $articleKey = $this->binaryLookupKey($hash, $collectionId);
 
             if (! $strict && isset($this->articles[$articleKey])) {
@@ -631,7 +631,7 @@ final class BinaryHandler
     }
 
     /** @param array<string, mixed> $header */
-    private function identityHash(array $header, int $fileNumber): string
+    public static function identityHash(array $header, int $fileNumber): string
     {
         if ($fileNumber > 0) {
             return md5('file:'.$fileNumber);
