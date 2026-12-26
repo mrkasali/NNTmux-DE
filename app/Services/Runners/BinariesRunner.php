@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Runners;
 
+use App\Services\Binaries\WantedHistory;
 use App\Services\Configuration\ConfigurationProvider;
 use Illuminate\Support\Facades\DB;
 
@@ -36,7 +37,7 @@ class BinariesRunner extends BaseRunner
             foreach ($work as $group) {
                 $commands[] = [PHP_BINARY, base_path('artisan'), 'update:binaries', (string) $group->name, (string) $group->max];
             }
-            $this->runStreamingCommands($commands, $maxProcesses, 'binaries');
+            $this->runStreamingCommands(array_values(WantedHistory::jobs($maxProcesses) + $commands), $maxProcesses, 'binaries');
 
             return;
         }
@@ -50,7 +51,7 @@ class BinariesRunner extends BaseRunner
         }
 
         // Process using parallel commands with configurable timeout
-        $results = $this->runParallelCommands($commands, $maxProcesses);
+        $results = $this->runParallelCommands(WantedHistory::jobs($maxProcesses) + $commands, $maxProcesses);
 
         foreach ($results as $groupName => $output) {
             echo $output;
@@ -155,7 +156,7 @@ class BinariesRunner extends BaseRunner
             foreach ($queues as $queue) {
                 $commands[] = $this->buildDnrCommand($queue);
             }
-            $this->runStreamingCommands($commands, $maxProcesses, 'safe_binaries');
+            $this->runStreamingCommands(array_values(WantedHistory::jobs($maxProcesses) + $commands), $maxProcesses, 'safe_binaries');
 
             return;
         }
@@ -172,9 +173,13 @@ class BinariesRunner extends BaseRunner
         }
 
         // Process using parallel commands with configurable timeout
-        $results = $this->runParallelCommands($commands, $maxProcesses);
+        $results = $this->runParallelCommands(WantedHistory::jobs($maxProcesses) + $commands, $maxProcesses);
 
         foreach ($results as $idx => $output) {
+            if (is_string($idx) && str_starts_with($idx, 'wanted:')) {
+                echo $output;
+                continue;
+            }
             $group = $groupMapping[$idx] ?? '';
             if (! empty($group)) {
                 echo $output;

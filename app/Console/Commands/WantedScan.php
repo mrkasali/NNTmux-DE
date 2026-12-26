@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\UsenetGroup;
-use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler, WantedQueue, WantedTitles};
+use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler, WantedHistory, WantedQueue, WantedTitles};
 use App\Services\NNTP\NNTPService;
 use App\Services\Search\Support\ReleaseIndexProjection;
 use App\Services\TmdbClient;
@@ -32,6 +32,8 @@ final class WantedScan extends Command
         {--catalog : Bis zu 5000 aktuelle Releases mit NZB-Status prüfen}
         {--local=0 : Zuletzt angelegte Sammlungen lokal prüfen, maximal 100000}
         {--blocks=0 : Je Gruppe 0 bis 20 Blöcke mit je 2000 Headern}
+        {--days=0 : Nur Header der letzten 1 bis 90 Tage, 0 ohne Zeitgrenze}
+        {--auto : Hintergrundlauf in genau einer Gruppe}
         {--resume : Ältere Header ab gespeichertem Suchstand lesen, mit --apply fortschreiben}
         {--offset=0 : Artikelabstand vom aktuellen Gruppenende}
         {--apply : Passende Header durch die normale Speicherung verarbeiten}';
@@ -101,12 +103,19 @@ final class WantedScan extends Command
             $this->error('Strikter DE-Filter, NNTMUX_DE_WANTED=1 und gültiger Typ erforderlich');
             return self::FAILURE;
         }
-        $lock = Cache::lock('de:wanted:scan', 3600);
+        $auto = $this->option('auto');
+        $scope = $this->option('group');
+        if ($auto && (count($scope) !== 1 || !$this->option('resume') || !$this->option('apply')
+            || $this->option('save') || $this->option('forget') || $this->option('days') !== '90')) {
+            return self::FAILURE;
+        }
+        $lock = Cache::lock('de:wanted:scan'.($auto ? ':'.$scope[0] : ''), 3600);
         if (!$lock->get()) {
             $this->warn('Wunschsuche läuft bereits');
             return self::FAILURE;
         }
         try {
+            $days = $this->number('days', 0, 90) ?? 0;
             $blocks = $this->number('blocks', 0, 20);
             $offset = $this->number('offset', 0, 2147483647);
             $local = $this->number('local', 0, 100000);
@@ -124,7 +133,7 @@ final class WantedScan extends Command
             $wish = $this->request();
             $wishes = $wish ? ['requested' => $wish] : WantedQueue::wishes();
             ksort($wishes);
-            $cursor = $this->option('resume') ? 'de:wanted:older:'.hash('sha256', json_encode($wishes, JSON_THROW_ON_ERROR)) : null;
+            $cursor = $this->option('resume') ? 'de:wanted:older:'.$days.':'.hash('sha256', json_encode($wishes, JSON_THROW_ON_ERROR)) : null;
             $matcher = new WantedTitles($wishes);
             if ($matcher->empty()) {
                 $this->warn('Keine Wunschtitel vorhanden');
@@ -142,21 +151,15 @@ final class WantedScan extends Command
             }
             $names = array_unique($this->option('group'));
             if (!$names) {
-                $types = array_column($wishes, 'type');
-                if (in_array('tv', $types, true)) {
-                    $names = ['alt.binaries.tv.deutsch', 'alt.binaries.hdtv.german', 'alt.binaries.tv.german'];
-                }
-                if (in_array('movie', $types, true)) {
-                    $names = array_unique([...$names, 'alt.binaries.hdtv.german', 'alt.binaries.dvd.german.repost',
-                        'alt.binaries.dvd.horror.german', 'alt.binaries.dvd.german', 'alt.binaries.barbarella']);
-                }
+                $names = WantedHistory::plan($wishes);
             }
-            if (count($names) > 8) {
+            if ($scope && count($names) > 8) {
                 throw new \InvalidArgumentException('Maximal acht Gruppen');
             }
             $groups = UsenetGroup::query()->where('active', 1)->whereIn('name', $names)->get()->keyBy('name');
+            $names = array_slice(array_values(array_filter($names, static fn ($name) => isset($groups[$name]))), 0, 8);
             if ($local) {
-                $this->local($groups, $matcher, $local);
+                $this->local(array_map(static fn ($name) => $groups[$name], $names), $matcher, $local);
                 if (!$blocks) {
                     return count($groups) ? self::SUCCESS : self::FAILURE;
                 }
@@ -168,9 +171,21 @@ final class WantedScan extends Command
                     continue;
                 }
                 try {
-                    $this->search($groups[$name]->toArray(), $matcher, $blocks, $offset, $cursor ? $cursor.':'.$name : null);
+                    $guard = Cache::lock('de:wanted:worker:'.$name, 3600);
+                    if (!$guard->get()) {
+                        $this->warn('Bereits aktiv '.$name);
+                        continue;
+                    }
+                    try {
+                        $this->search($groups[$name]->toArray(), $matcher, $blocks, $offset, $cursor ? $cursor.':'.$name : null, $days);
+                    } finally {
+                        $guard->release();
+                    }
                     $success++;
                 } catch (Throwable $e) {
+                    if ($auto) {
+                        \App\Support\VideoFilterStats::event('Wunsch90', (int) $groups[$name]->id, 'aborted');
+                    }
                     $this->error($name.' abgebrochen ('.$e::class.')');
                     $errors++;
                 }
@@ -218,9 +233,10 @@ final class WantedScan extends Command
         $before = null;
         $ids = [];
         $checked = $eligible = 0;
-        // Walk the primary key backwards. Bound rows examined even on sparse groups.
+        // Walk the primary key backwards. Count only pending rows in the selected groups.
         while ($checked < $limit) {
-            $query = DB::table('collections')->select(['id', 'groups_id', 'subject'])->orderByDesc('id');
+            $query = DB::table('collections')->select(['id', 'groups_id', 'subject'])
+                ->whereIn('groups_id', array_keys($names))->whereNull('releases_id')->orderByDesc('id');
             if ($before !== null) {
                 $query->where('id', '<', $before);
             }
@@ -264,9 +280,14 @@ final class WantedScan extends Command
         throw new \RuntimeException('XOVER');
     }
 
-    private function search(array $group, WantedTitles $matcher, int $blocks, int $offset, ?string $cursor): void
+    private function search(array $group, WantedTitles $matcher, int $blocks, int $offset, ?string $cursor, int $days): void
     {
         $name = $group['name'];
+        $cutoff = $days ? time() - $days * 86400 : 0;
+        if ($cursor && $days && Cache::get($cursor.':done')) {
+            $this->line($name.' Zeitfenster bereits geprüft');
+            return;
+        }
         $client = new NNTPService;
         $parser = new HeaderParser;
         $owner = new CrossPostOwnership;
@@ -290,16 +311,34 @@ final class WantedScan extends Command
                 }
                 $hi = $saved;
             }
-            for ($i = 0; $hi >= $first && $i < $blocks; $i++, $hi = $lo - 1) {
+            $anchor = $this->option('auto') && $blocks > 1 ? WantedHistory::anchor((int) $group['id'], $matcher, $name) : null;
+            $next = $hi;
+            $old = 0;
+            for ($i = 0; $next >= $first && $i < $blocks; $i++) {
+                $near = $i === 0 && $anchor >= $first && $anchor <= (int) $state['last'];
+                $hi = $near ? min((int) $state['last'], $anchor + 1499) : $next;
                 $lo = max($first, $hi - 1999);
+                if ($near) {
+                    $stats['near'] = 1;
+                }
                 $rows = $this->overview($client, $name, "$lo-$hi");
+                if (!$rows && $near) {
+                    continue;
+                }
                 if (!$rows && $cursor !== null) {
                     throw new \RuntimeException('Empty overview, cursor unchanged');
+                }
+                if ($days && $rows && !array_filter($rows, static fn ($r) => WantedHistory::timestamp($r['Date'] ?? null) > 0)) {
+                    throw new \RuntimeException('Missing overview dates');
                 }
                 $stats['headers'] += count($rows);
                 $parser->reset();
                 $keep = [];
                 foreach ($parser->parse($rows, $name)['headers'] as $row) {
+                    if ($days && (WantedHistory::timestamp($row['Date'] ?? null) < $cutoff
+                        || WantedHistory::timestamp($row['Date'] ?? null) > time() + 300)) {
+                        continue;
+                    }
                     if ($row['Number'] < $lo || $row['Number'] > $hi || PartHandler::validationError($row) !== null
                         || (int) $row['Bytes'] <= 0 || !$owner->isOwnedBy($row, $name)
                         || $matcher->candidate($name, $row['matches'][1]) === null) {
@@ -313,14 +352,35 @@ final class WantedScan extends Command
                     $stats['submitted'] += count($keep);
                     $stats['failed'] += count($storage->store($keep, $group, false));
                 }
+                if ($near) {
+                    continue;
+                }
+                $next = $lo - 1;
+                $old = $days && WantedHistory::older($rows, $cutoff) ? $old + 1 : 0;
                 if ($cursor !== null && $storage) {
                     if ($stats['failed'] || !Cache::put($cursor, $lo - 1, 604800)) {
                         throw new \RuntimeException('Unable to advance cursor');
                     }
                     $stats['next_high'] = $lo - 1;
                 }
+                if ($days && ($old >= 2 || $next < $first)) {
+                    $stats['boundary'] = true;
+                    if ($cursor && $storage) {
+                        Cache::put($cursor.':done', 1, 86400);
+                        Cache::forget($cursor);
+                    }
+                    break;
+                }
             }
         } finally {
+            if ($this->option('auto')) {
+                \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'runs');
+                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary'] as $metric) {
+                    if (!empty($stats[$metric])) {
+                        \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], $metric, $stats[$metric]);
+                    }
+                }
+            }
             $stats['different_files'] = count($found);
             $this->line($name.' '.json_encode($stats, JSON_THROW_ON_ERROR));
             $client->doQuit();

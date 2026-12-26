@@ -26,10 +26,24 @@ php artisan de:wunsch --title="Family Guy" --alias=FamilyGuy --group=alt.binarie
 Ohne expliziten Titel oder TMDB-ID werden die gespeicherten Wünsche gemeinsam geprüft. Ohne `--apply` werden keine Sammlungen priorisiert oder Header gespeichert. `--save` und `--forget` verwalten die Liste unabhängig davon.
 
 * `--catalog` zählt unter den letzten 5.000 Releases mit NZB-Status 1 eindeutige Titel, die auch die reguläre Dokumentprüfung bestehen. Es erfolgt kein Abruf der NZB. Der Zähler bestätigt weder die physische Datei noch die Sichtbarkeit über die API.
-* `--local` prüft bis zu 100.000 der jüngsten Sammlungen nach ID. Die Obergrenze gilt über alle Gruppen hinweg. Nur ausgewählte aktive Gruppen werden berücksichtigt. Treffer erhalten mit `--apply` für maximal 24 Stunden Vorrang. Bis zu 512 IDs bleiben in Redis. Die normale Verarbeitung behält mindestens die Hälfte der Plätze in vollen Stapeln.
+* `--local` prüft bis zu 100.000 der jüngsten Sammlungen nach ID. Gezählt werden offene Sammlungen der ausgewählten aktiven Gruppen. Die Obergrenze gilt für diese Gruppen zusammen. Treffer erhalten mit `--apply` für maximal 24 Stunden Vorrang. Bis zu 512 IDs bleiben in Redis. Die normale Verarbeitung behält mindestens die Hälfte der Plätze in vollen Stapeln.
 * `--blocks` fragt pro aktiver Gruppe bis zu 20 Bereiche zu je 2.000 Artikelnummern ab. Standard ist 0. Die Suche liest nur Übersichten und lädt keine Artikelinhalte. Das separate yEnc-Budget bleibt unverändert. Header und TMDB-Anfragen erzeugen zusätzlichen Netzwerkverkehr.
 * `--offset` verschiebt den Start vom aktuellen Gruppenende aus. `--resume` speichert stattdessen mit `--apply` nach jedem erfolgreich verarbeiteten Block die nächste Artikelnummer je Gruppe und Wunschbestand für sieben Tage im Cache. Ein Wechsel der Wünsche, Cacheverlust oder Ablauf startet wieder am Gruppenende. Ein leerer Antwortblock stoppt die Fortsetzung. Die regulären Backfill-Zeiger bleiben unverändert.
 * `--group` kann bis zu acht einzelne aktive Gruppen wählen. Andernfalls beginnen Seriensuchen in tv.deutsch, hdtv.german und tv.german. Die automatische Priorität der beiden ersten Gruppen beruht auf einer lokalen Stichprobe.
+
+## Gezielter Backfill bis 90 Tage
+
+Mit zusätzlichem `NNTMUX_DE_HISTORY=90` im Indexer plant der Header-Runner bei laufender Indizierung höchstens einmal pro Minute bis zu zwei Suchaufträge in seinem vorhandenen Worker-Pool ein. Jeder Auftrag liest höchstens sechs Blöcke zu 2.000 Artikelnummern. Die Gruppe wechselt reihum. Die allgemeine Backfill-Dauer bleibt unberührt. Für einen manuellen Durchlauf mit allen gespeicherten Wünschen dient der folgende Befehl.
+
+```sh
+php artisan de:wunsch --days=90 --blocks=2 --resume --apply
+```
+
+Der Suchlauf berücksichtigt zusätzlich Gruppen aus früheren Treffern. Als Startwerte dienen für Family Guy hdtv.german und für One Piece anime.german, dvd.german und barbarella. Neue eindeutige Titelhinweise aus der Speicherung ergänzen die Auswahl für bis zu 90 Tage. Nur aktive Gruppen kommen infrage. Explizites `--group` ersetzt die automatische Auswahl.
+
+Der Zeitrahmen gilt für die gesondert geladenen Header. Datumslose oder zu alte Artikel werden dabei nicht gespeichert. Zwei vollständig ältere Blöcke in Folge oder der Gruppenanfang lösen eine Pause von 24 Stunden aus. Das ist eine Näherung bei nicht chronologischen Artikeln. Leere oder fehlerhafte Abrufe behalten ihre Position für den nächsten Versuch. Der Suchstand hängt vom Wunschbestand ab. Änderungen können einen neuen Durchlauf auslösen.
+
+Bei einer priorisierten Sammlung mit mindestens 90 Prozent der deklarierten Dateizahl und einer unvollständigen Datei mit mindestens 90 Prozent der Segmente kann der erste Block im Umfeld eines bekannten Artikels liegen. Der Block ersetzt einen regulären Suchblock. Er verändert den historischen Suchstand nicht. Die regulären Prüfungen bleiben erforderlich. Die Suche lädt keine BODY-Daten. Die bestehende Obergrenze für yEnc-Reparaturen beträgt auf winhv01 64 MiB pro Durchlauf. Statistik zum automatischen Lauf steht unter `Wunsch90` in den Filterstatistiken.
 
 ## Was als Treffer zählt
 

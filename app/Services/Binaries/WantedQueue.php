@@ -81,9 +81,11 @@ final class WantedQueue
             if (!$this->titles || $this->titles->empty()) {
                 return;
             }
-            $ids = [];
+            $ids = $matched = [];
             foreach ($names as $subject => $collection) {
-                if ($this->titles->candidate($group['name'], (string) $subject) !== null) {
+                $wish = $this->titles->candidate($group['name'], (string) $subject);
+                if ($wish !== null) {
+                    $matched[$wish] = true;
                     $ids[(int) $collection] = true;
                 }
             }
@@ -91,6 +93,9 @@ final class WantedQueue
                 return;
             }
             self::promote(array_keys($ids));
+            foreach (array_keys($matched) as $wish) {
+                WantedHistory::learn((string) $wish, $group['name']);
+            }
             VideoFilterStats::event('Wunschtitel', (int) $group['id'], 'Treffer im Block', count($ids));
         } catch (Throwable) {
             VideoFilterStats::event('Wunschtitel', (int) $group['id'], 'Priorisierung fehlgeschlagen');

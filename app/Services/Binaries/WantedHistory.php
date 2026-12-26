@@ -1,0 +1,147 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Binaries;
+
+use App\Support\GermanVideo;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Throwable;
+
+final class WantedHistory
+{
+    /** Prior evidence selects groups only. It never establishes identity. */
+    public static function groups(array $wishes, array $learned = []): array
+    {
+        $names = [];
+        foreach ($wishes as $id => $wish) {
+            foreach ($learned[$id] ?? [] as $group) {
+                $names[] = $group;
+            }
+            foreach ($wish['titles'] as $title) {
+                $key = strtolower(preg_replace('/[ ._-]+/', '', $title));
+                if ($key === 'onepiece') {
+                    array_push($names, 'alt.binaries.anime.german', 'alt.binaries.dvd.german', 'alt.binaries.barbarella');
+                } elseif ($key === 'familyguy') {
+                    $names[] = 'alt.binaries.hdtv.german';
+                }
+            }
+        }
+        $types = array_column($wishes, 'type');
+        if (in_array('tv', $types, true)) {
+            array_push($names, 'alt.binaries.tv.deutsch', 'alt.binaries.hdtv.german', 'alt.binaries.tv.german');
+        }
+        if (in_array('movie', $types, true)) {
+            array_push($names, 'alt.binaries.hdtv.german', 'alt.binaries.dvd.german.repost',
+                'alt.binaries.dvd.horror.german', 'alt.binaries.dvd.german', 'alt.binaries.barbarella');
+        }
+        return array_values(array_filter(array_unique($names), static fn ($g) => !GermanVideo::excludedGroup($g)));
+    }
+
+    public static function learn(string $id, string $group): void
+    {
+        $key = 'de:wanted:found:'.hash('sha256', $id);
+        $old = Cache::get($key, []);
+        if (!in_array($group, $old, true)) {
+            Cache::put($key, array_slice([$group, ...$old], 0, 8), 90 * 86400);
+        }
+    }
+
+    public static function plan(array $wishes): array
+    {
+        $keys = [];
+        foreach ($wishes as $id => $_) {
+            $keys[$id] = 'de:wanted:found:'.hash('sha256', (string) $id);
+        }
+        $values = $keys ? Cache::many(array_values($keys)) : [];
+        return self::groups($wishes, array_map(static fn ($key) => $values[$key] ?? [], $keys));
+    }
+
+    public static function timestamp(mixed $date): int
+    {
+        if (is_int($date) || (is_string($date) && ctype_digit($date))) {
+            return (int) $date;
+        }
+        return is_string($date) && trim($date) !== '' ? (int) strtotime($date) : 0;
+    }
+
+    public static function older(array $rows, int $cutoff): bool
+    {
+        if (!$rows) {
+            return false;
+        }
+        foreach ($rows as $row) {
+            $stamp = self::timestamp($row['Date'] ?? null);
+            if (!$stamp || $stamp >= $cutoff) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static function rotate(array $names, int $position, int $slots): array
+    {
+        if (!$names || $slots < 1) {
+            return [];
+        }
+        $position %= count($names);
+        return array_slice([...array_slice($names, $position), ...array_slice($names, 0, $position)], 0, $slots);
+    }
+
+    /** At most two existing worker slots. Never increase the runner's concurrency. */
+    public static function jobs(int $workers): array
+    {
+        try {
+            if ($workers < 2 || getenv('NNTMUX_DE_HISTORY') !== '90' || !WantedQueue::enabled()
+                || !Cache::add('de:wanted:tick', 1, 60)) {
+                return [];
+            }
+            $wishes = WantedQueue::wishes();
+            if (!$wishes) {
+                return [];
+            }
+            $names = self::plan($wishes);
+            $active = DB::table('usenet_groups')->where('active', 1)->whereIn('name', $names)->pluck('name')->all();
+            $names = array_values(array_intersect($names, $active));
+            $next = (int) Cache::get('de:wanted:rotation', 0);
+            $selected = self::rotate($names, $next, min(2, intdiv($workers, 2)));
+            Cache::put('de:wanted:rotation', $next + count($selected), 86400);
+            $jobs = [];
+            foreach ($selected as $name) {
+                $jobs['wanted:'.$name] = [PHP_BINARY, base_path('artisan'), 'de:wunsch', '--auto',
+                    '--group='.$name, '--blocks=6', '--days=90', '--resume', '--apply'];
+            }
+            return $jobs;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
+    /** One nearby overview block for a nearly complete wish. No BODY or direct attachment. */
+    public static function anchor(int $group, WantedTitles $matcher, string $name): ?int
+    {
+        $ids = WantedQueue::ids();
+        if (!$ids) {
+            return null;
+        }
+        $files = DB::table('collections as c')->join('binaries as b', 'b.collections_id', '=', 'c.id')
+            ->whereIn('c.id', $ids)->where('c.groups_id', $group)->whereNull('c.releases_id')
+            ->where('c.totalfiles', '>', 0)->whereColumn('b.currentparts', '<', 'b.totalparts')
+            ->whereRaw('b.currentparts * 10 >= b.totalparts * 9')
+            ->whereRaw('(SELECT COUNT(*) FROM binaries x WHERE x.collections_id = c.id) * 10 >= c.totalfiles * 9')
+            ->orderByRaw('b.totalparts - b.currentparts')->orderByDesc('b.id')
+            ->limit(32)->get(['b.id', 'b.name', 'c.subject']);
+        foreach ($files as $file) {
+            if (($matcher->candidate($name, (string) $file->name) ?? $matcher->candidate($name, (string) $file->subject)) === null
+                || !Cache::add('de:wanted:near:'.$file->id, 1, 3600)) {
+                continue;
+            }
+            $number = DB::table('parts')->where('binaries_id', $file->id)->orderBy('partnumber')->value('number');
+            if ($number > 0) {
+                return (int) $number;
+            }
+        }
+        return null;
+    }
+}

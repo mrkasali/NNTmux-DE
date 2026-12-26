@@ -1,0 +1,40 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Unit;
+
+use App\Services\Binaries\WantedHistory;
+use PHPUnit\Framework\TestCase;
+
+final class WantedHistoryTest extends TestCase
+{
+    public function test_combines_observed_groups_with_fallbacks_without_duplicates(): void
+    {
+        $names = WantedHistory::groups([
+            'g' => ['type' => 'tv', 'titles' => ['Family Guy', 'FamilyGuy']],
+            'p' => ['type' => 'tv', 'titles' => ['One.Piece']],
+        ], ['g' => ['alt.binaries.audio', 'alt.binaries.hdtv.german']]);
+        self::assertSame(['alt.binaries.hdtv.german', 'alt.binaries.anime.german', 'alt.binaries.dvd.german',
+            'alt.binaries.barbarella', 'alt.binaries.tv.deutsch', 'alt.binaries.tv.german'], $names);
+        self::assertSame(['a', 'b'], WantedHistory::rotate(['a', 'b', 'c'], 3, 2));
+        self::assertSame(['c', 'a'], WantedHistory::rotate(['a', 'b', 'c'], 2, 2));
+        self::assertSame(['a'], WantedHistory::rotate(['a'], 33, 2));
+        self::assertSame([], WantedHistory::rotate([], 4, 2));
+        self::assertSame([], WantedHistory::rotate(['a'], 4, 0));
+        self::assertContains('alt.binaries.test', WantedHistory::groups([
+            'm' => ['type' => 'movie', 'titles' => ['Film'], 'year' => 2020],
+        ], ['m' => ['alt.binaries.test']]));
+    }
+
+    public function test_old_block_needs_only_valid_dates_before_cutoff(): void
+    {
+        $edge = 1780000000;
+        $rows = [['Date' => (string) ($edge - 1)], ['Date' => gmdate(DATE_RFC2822, $edge - 10)]];
+        self::assertTrue(WantedHistory::older($rows, $edge));
+        self::assertFalse(WantedHistory::older([], $edge));
+        foreach ([$edge, $edge + 1, null, '', 'not a date'] as $date) {
+            self::assertFalse(WantedHistory::older([...$rows, ['Date' => $date]], $edge));
+        }
+    }
+}
