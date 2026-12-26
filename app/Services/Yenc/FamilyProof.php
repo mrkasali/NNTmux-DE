@@ -38,17 +38,21 @@ final class FamilyProof
     public static function candidates(\PDO $db, int $fileSize): array
     {
         $sql = <<<'SQL'
-WITH known AS (
-    SELECT slot,num FROM jobs WHERE status IN ('anchor','match')
-), offsets AS (
-    SELECT j.slot, min(abs((j.num-j.slot)-(k.num-k.slot))) AS distance, j.num,
-           max(k.slot=j.slot) AS covered
-    FROM jobs j CROSS JOIN known k WHERE j.status='pending' GROUP BY j.num
+WITH positions AS (
+    SELECT num,mid,bytes,slot,attempts,status,num-slot AS base,
+           CASE WHEN status IN ('anchor','match') THEN num-slot END AS verified
+    FROM jobs WHERE status IN ('pending','anchor','match')
+), neighbours AS (
+    SELECT *,max(verified IS NOT NULL) OVER (PARTITION BY slot) AS covered,
+           max(verified) OVER (ORDER BY base RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prev,
+           min(verified) OVER (ORDER BY base RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS following_base
+    FROM positions
 ), ranked AS (
-    SELECT j.num,j.mid,j.bytes,j.slot,j.attempts,o.covered,o.distance,
-           CASE WHEN j.slot=261 THEN j.bytes>1.10*:average
-                ELSE j.bytes<0.95*:average OR j.bytes>1.10*:average END AS unlikely
-    FROM jobs j JOIN offsets o ON o.num=j.num
+    SELECT num,mid,bytes,slot,attempts,covered,
+           min(coalesce(base-prev,2147483647),coalesce(following_base-base,2147483647)) AS distance,
+           CASE WHEN slot=261 THEN bytes>1.10*:average
+                ELSE bytes<0.95*:average OR bytes>1.10*:average END AS unlikely
+    FROM neighbours WHERE status='pending'
 ), rounds AS (
     SELECT *,row_number() OVER (PARTITION BY slot ORDER BY attempts,unlikely,distance,num) AS turn
     FROM ranked
