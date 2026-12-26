@@ -118,13 +118,17 @@ final class WantedScan extends Command
             || $this->option('save') || $this->option('forget') || $this->option('days') !== '90')) {
             return self::FAILURE;
         }
-        $lock = Cache::lock('de:wanted:scan'.($auto ? ':'.$scope[0] : ''), 3600);
+        $renewable = $auto && WantedPace::enabled()
+            && Cache::getStore() instanceof \Illuminate\Cache\RedisStore;
+        $lease = $renewable ? EpisodePriority::LEASE : 3600;
+        $lock = Cache::lock('de:wanted:scan'.($auto ? ':'.$scope[0] : ''), $lease);
         $acquired = $auto
             ? EpisodePriority::acquire($scope[0], $gaps, $lock->get(...), $lock->block(...))
             : $lock->get();
         if (! $acquired) {
             if ($gaps) {
-                \App\Support\VideoFilterStats::event('Folgenpool', 0, 'scan_busy');
+                $slot = array_search($scope[0], \App\Support\NzbSourceGroups::names() ?? [], true);
+                \App\Support\VideoFilterStats::event('Folgenpool', (int) $slot, 'scan_busy');
                 return self::FAILURE;
             }
             $this->warn('Wunschsuche läuft bereits');
@@ -203,7 +207,7 @@ final class WantedScan extends Command
                     continue;
                 }
                 try {
-                    $guard = Cache::lock('de:wanted:worker:'.$name, 3600);
+                    $guard = Cache::lock('de:wanted:worker:'.$name, $lease);
                     if (!$guard->get()) {
                         if ($gaps) {
                             \App\Support\VideoFilterStats::event('Episodensuche', (int) $groups[$name]->id, 'worker_busy');
@@ -216,7 +220,8 @@ final class WantedScan extends Command
                         continue;
                     }
                     try {
-                        $this->search($groups[$name]->toArray(), $matcher, $blocks, $offset, $cursor ? $cursor.':'.$name : null, $days);
+                        $this->search($groups[$name]->toArray(), $matcher, $blocks, $offset,
+                            $cursor ? $cursor.':'.$name : null, $days, $renewable ? [$lock, $guard] : []);
                     } finally {
                         $guard->release();
                     }
@@ -319,8 +324,9 @@ final class WantedScan extends Command
         throw new \RuntimeException('XOVER');
     }
 
-    private function search(array $group, WantedTitles $matcher, int $blocks, int $offset, ?string $cursor, int $days): void
+    private function search(array $group, WantedTitles $matcher, int $blocks, int $offset, ?string $cursor, int $days, array $leases): void
     {
+        EpisodePriority::renew(...$leases);
         $name = $group['name'];
         $cutoff = $days ? time() - $days * 86400 : 0;
         $window = null;
@@ -329,7 +335,7 @@ final class WantedScan extends Command
             && count($sources ?? []) === 4 && ($slot = array_search($name, $sources, true)) !== false) {
             $window = EpisodeWindows::window($slot, intdiv(time(), 60));
             $root = 'de:gaps:windows:v1:'.$name.':'.(int) config('nntmux_nntp.use_alternate_nntp_server');
-            $epoch = Cache::remember($root.':epoch', 90 * 86400, static fn () => time());
+            $epoch = EpisodeWindows::epoch($root);
             $root .= ':'.$epoch;
             $cursor .= ':'.$root.':'.$window[0];
         }
@@ -541,6 +547,7 @@ final class WantedScan extends Command
                 }
                 $stats['matching_parts'] += count($keep);
                 if ($storage && $keep) {
+                    EpisodePriority::renew(...$leases);
                     $stats['submitted'] += count($keep);
                     $stats['failed'] += count($storage->store($keep, $group, false));
                 }
@@ -550,6 +557,7 @@ final class WantedScan extends Command
                 $next = $lo - 1;
                 $old = $older ? $old + ($hi - $lo + 1) : 0;
                 if ($cursor !== null && $storage) {
+                    EpisodePriority::renew(...$leases);
                     if ($stats['failed'] || !Cache::put($cursor, $lo - 1, 604800)) {
                         throw new \RuntimeException('Unable to advance cursor');
                     }
@@ -596,6 +604,7 @@ final class WantedScan extends Command
                         'start' => $wallStart, 'end' => microtime(true),
                         'headers' => $stats['headers'], 'failed' => $stats['failed'],
                         'stages' => $stages, 'matched' => $stats['matching_parts'],
+                        'lease_seconds' => $leases ? EpisodePriority::LEASE : null,
                         'window' => $window, 'probes' => $stats['probes'] ?? 0, 'seeking' => $stats['seeking'] ?? 0,
                         'age_hours' => isset($stats['next_high']) && ! empty($sample) && empty($near)
                             ? round((time() - $sample) / 3600, 2) : null,

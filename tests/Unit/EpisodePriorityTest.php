@@ -13,6 +13,27 @@ use PHPUnit\Framework\TestCase;
 
 final class EpisodePriorityTest extends TestCase
 {
+    public function test_renewal_never_extends_or_releases_another_workers_lease(): void
+    {
+        $store = new ArrayStore;
+        $scan = $store->lock('scan:a', 10);
+        $guard = $store->lock('worker:a', 10);
+        self::assertTrue($scan->get());
+        self::assertTrue($guard->get());
+        EpisodePriority::renew($scan, $guard);
+        self::assertGreaterThan(time() + 100, $store->locks['scan:a']['expiresAt']->timestamp);
+        self::assertTrue($guard->release());
+        $other = $store->lock('worker:a', 60);
+        self::assertTrue($other->get());
+        $this->expectException(\RuntimeException::class);
+        try {
+            EpisodePriority::renew($scan, $guard);
+        } finally {
+            $guard->release();
+            self::assertTrue($other->isOwnedByCurrentProcess());
+        }
+    }
+
     private mixed $previous;
 
     protected function setUp(): void

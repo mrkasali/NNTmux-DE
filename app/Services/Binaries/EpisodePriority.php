@@ -9,6 +9,18 @@ use Illuminate\Support\Facades\Cache;
 
 final class EpisodePriority
 {
+    public const LEASE = 120;
+
+    /** Never continue a scan after another worker has taken ownership. */
+    public static function renew(\Illuminate\Cache\Lock ...$locks): void
+    {
+        foreach ($locks as $lock) {
+            if (! $lock->refresh(self::LEASE)) {
+                throw new \RuntimeException('Group lease lost');
+            }
+        }
+    }
+
     public static function key(string $group): string
     {
         return 'de:gaps:waiting:'.strtolower($group);

@@ -12,6 +12,24 @@ final class EpisodeWindows
     public const PROBES = 24;
     public const SAMPLE = 16;
 
+    /** Redis can return plain decimal strings even when the writer stored an int. */
+    public static function number(mixed $value): int
+    {
+        if (is_string($value) && (string) (int) $value === $value) {
+            $value = (int) $value;
+        }
+        if (! is_int($value) || $value < 1) {
+            throw new \UnexpectedValueException('Invalid cached episode boundary');
+        }
+
+        return $value;
+    }
+
+    public static function epoch(string $root): int
+    {
+        return self::number(Cache::remember($root.':epoch', 90 * 86400, static fn () => time()));
+    }
+
     public static function window(int $slot, int $minute): array
     {
         $i = ($slot + $minute) % (count(self::EDGES) - 1);
@@ -22,8 +40,8 @@ final class EpisodeWindows
     /** Only header samples. A sparse or interrupted response cannot advance a scan cursor. */
     public static function locate(int $first, int $last, int $target, array &$state, callable $fetch): ?int
     {
-        $low = max($first, $state['low'] ?? $first);
-        $high = $state['high'] ?? $last;
+        $low = max($first, self::number($state['low'] ?? $first));
+        $high = self::number($state['high'] ?? $last);
         if ($high > $last || $low > $high) {
             throw new \RuntimeException('Article range changed');
         }
@@ -84,13 +102,17 @@ final class EpisodeWindows
                     throw new \RuntimeException('Cannot persist episode boundary');
                 }
             }
+            $split = self::number($split);
             if ($split > $last) {
                 throw new \RuntimeException('Group numbering changed');
             }
             $last = $split;
         }
         if ($to < 90) {
-            $first = max($first, (int) Cache::get($root.':split:'.$to, 0) + 1);
+            $lower = Cache::get($root.':split:'.$to);
+            if ($lower !== null) {
+                $first = max($first, self::number($lower) + 1);
+            }
         }
 
         return [$first, $last];

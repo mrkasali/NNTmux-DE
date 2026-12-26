@@ -12,6 +12,44 @@ use PHPUnit\Framework\TestCase;
 
 final class EpisodeWindowsTest extends TestCase
 {
+    public function test_redis_decimal_strings_on_all_sixteen_warm_cache_paths(): void
+    {
+        $before = Cache::getFacadeRoot();
+        Cache::swap(new Repository(new ArrayStore));
+        try {
+            for ($slot = 0; $slot < 4; $slot++) {
+                $root = "group:$slot";
+                Cache::put($root.':epoch', '1700000000', 60);
+                foreach ([7, 30, 60] as $day) {
+                    Cache::put($root.':split:'.$day, (string) (10000000000 - $day * 10000), 60);
+                }
+                for ($minute = 0; $minute < 4; $minute++) {
+                    $window = EpisodeWindows::window($slot, $minute);
+                    $epoch = EpisodeWindows::epoch($root);
+                    self::assertSame(1700000000, $epoch);
+                    $actual = EpisodeWindows::bounds($root, $epoch, $window, 1, 10000000000,
+                        static fn () => self::fail('Warm boundaries should be reused'));
+                    self::assertSame([$window[1] === 90 ? 1 : 10000000001 - $window[1] * 10000,
+                        10000000000 - $window[0] * 10000], $actual);
+                }
+            }
+        } finally {
+            Cache::swap($before);
+        }
+    }
+
+    public function test_invalid_cache_values_cannot_silently_change_the_range(): void
+    {
+        foreach (['', '12.3', '1e5', '-1', 0, '0', '1x', '9223372036854775808', null, false] as $bad) {
+            try {
+                EpisodeWindows::number($bad);
+                self::fail('Invalid cache value accepted');
+            } catch (\UnexpectedValueException $e) {
+                self::assertSame('Invalid cached episode boundary', $e->getMessage());
+            }
+        }
+    }
+
     public function test_parallel_rotation_covers_every_window_in_each_group(): void
     {
         $expected = [[0, 7], [7, 30], [30, 60], [60, 90]];
