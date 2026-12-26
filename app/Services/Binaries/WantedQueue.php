@@ -76,7 +76,23 @@ final class WantedQueue
         try {
             if ($this->refresh <= time()) {
                 $this->refresh = time() + 60;
-                $this->titles = new WantedTitles(self::wishes());
+                $wishes = self::wishes();
+                if (getenv('NNTMUX_DE_GAPS') === '1') {
+                    $existing = [];
+                    foreach ($wishes as $wish) {
+                        if (isset($wish['episode'])) {
+                            foreach ($wish['titles'] as $title) {
+                                $existing[EpisodeGaps::title($title)][$wish['season']][$wish['episode']] = true;
+                            }
+                        }
+                    }
+                    foreach (Cache::get(EpisodeGaps::KEY, [])['wishes'] ?? [] as $id => $gap) {
+                        if (!isset($existing[$gap['titles'][0]][$gap['season']][$gap['episode']])) {
+                            $wishes[$id] = $gap;
+                        }
+                    }
+                }
+                $this->titles = new WantedTitles($wishes);
             }
             if (!$this->titles || $this->titles->empty()) {
                 return;

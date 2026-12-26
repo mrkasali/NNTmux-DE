@@ -19,12 +19,16 @@ final class RepairBatch
     private int $width = 1;
     private int $parallel = 0;
     private int $failures = 0;
+    private bool $byteLimited = false;
+    private bool $requestLimited = false;
     public array $diagnostics = [];
 
     public function metrics(): array
     {
         return ['Gepruefte Anfragen' => $this->count, 'Reservierte Bytes' => self::BYTES - $this->remaining,
-            'Parallele Batches' => $this->parallel, 'Workerfehler' => $this->failures];
+            'Parallele Batches' => $this->parallel, 'Workerfehler' => $this->failures,
+            'Batch mit Byte-Limit' => (int) $this->byteLimited, 'Batch mit Anfragelimit' => (int) $this->requestLimited,
+            'Batch mit Anfragen' => (int) ($this->count > 0)];
     }
 
     public function __construct(int $connections, private int $groupId = 53, private bool $diagnose = false)
@@ -41,7 +45,12 @@ final class RepairBatch
             return -1;
         }
         $limit = $bytes + 8192;
-        if ($this->count >= self::LIMIT || $limit > $this->remaining) {
+        if ($this->count >= self::LIMIT) {
+            $this->requestLimited = true;
+            return 0;
+        }
+        if ($limit > $this->remaining) {
+            $this->byteLimited = true;
             return 0;
         }
         $this->count++;

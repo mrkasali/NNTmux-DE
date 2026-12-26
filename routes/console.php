@@ -76,6 +76,10 @@ if (config('nntmux.purge_inactive_users') === true) {
     Schedule::job(new PurgeDeletedAccounts)->daily();
 }
 
+if (getenv('NNTMUX_DE_GAPS') === '1' && config('nntmux.german_video_only')) {
+    Schedule::command('de:folgen --apply --scan --tmdb')->everyFiveMinutes()->withoutOverlapping(60)->runInBackground();
+}
+
 if (filled(config('nntmux.nzb_import_folder'))) {
     Schedule::command('nntmux:import-nzbs', ['--folder' => config('nntmux.nzb_import_folder'), '--delete', '--filename'])->everyFiveMinutes()->withoutOverlapping();
     // Import NFO files from the same folder (offset 2 min after NZB import)

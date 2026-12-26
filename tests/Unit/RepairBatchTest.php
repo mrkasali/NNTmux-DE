@@ -19,12 +19,16 @@ final class RepairBatchTest extends TestCase
         }
         self::assertSame(0, $batch->reserve(1));
         self::assertSame([789 => 'Prueflimit'], iterator_to_array($batch->check([789 => ['Bytes' => 100]], [])));
+        self::assertSame(1, $batch->metrics()['Batch mit Anfragelimit']);
+        self::assertSame(0, $batch->metrics()['Batch mit Byte-Limit']);
         $batch = new RepairBatch(50);
         for ($i = 0; $i < 32; $i++) {
             self::assertSame(2097152, $batch->reserve(2097152 - 8192));
         }
         self::assertSame(0, $batch->reserve(1));
         self::assertSame(67108864, RepairBatch::BYTES);
+        self::assertSame(1, $batch->metrics()['Batch mit Byte-Limit']);
+        self::assertSame(0, $batch->metrics()['Batch mit Anfragelimit']);
     }
 
     public function test_parallel_results_keep_request_order_across_batches(): void

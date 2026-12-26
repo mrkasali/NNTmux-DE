@@ -1,0 +1,114 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Services\Binaries;
+
+use App\Support\GermanVideo;
+
+/** Builds search hints only. Nothing here authorizes a release or joins parts. */
+final class EpisodeGaps
+{
+    public const KEY = 'de:episode-gaps:v1';
+
+    private array $shows = [];
+
+    public static function title(string $value): string
+    {
+        return trim(preg_replace('/[^\p{L}\p{N}]+/u', ' ', mb_strtolower($value)) ?? '');
+    }
+
+    /** Accept a shortened TVS name only if the matching PAR2 set identifies one episode. */
+    public static function parityTitle(string $stem, iterable $subjects): ?string
+    {
+        if (! preg_match('~^tvs-tbbt-[a-z0-9-]+-(\d{3,4})(-rp)?$~iD', $stem, $code)) {
+            return null;
+        }
+        $number = (int) $code[1];
+        $episode = sprintf('S%02dE%02d', intdiv($number, 100), $number % 100);
+        $matches = [];
+        foreach ($subjects as $subject) {
+            if (preg_match('~^(The\.Big\.Bang\.Theory\.S\d{2}E\d{2}\..+?-TVS)(?:\.vol\d+\+\d+)?\.par2(?:\s|$)~i', $subject, $match)) {
+                $matches[$match[1]] = true;
+            }
+        }
+        $name = array_key_first($matches);
+        if (count($matches) !== 1 || ! str_contains(strtoupper($name), '.'.$episode.'.')
+            || (isset($code[2]) && ! preg_match('/\bREPACK\b/i', $name))
+            || strlen($name) > 220 || ! preg_match('~^[\p{L}\p{N} ._()&+\x27\[\]-]+$~uD', $name)) {
+            return null;
+        }
+
+        return $name;
+    }
+
+    public function observe(array $row): void
+    {
+        $name = (string) ($row['searchname'] ?? '');
+        $group = (string) ($row['group_name'] ?? '');
+        if ((int) ($row['nzbstatus'] ?? 0) !== 1 || intdiv((int) ($row['categories_id'] ?? 0), 1000) !== 5
+            || ! preg_match('/^alt\.binaries\.[a-z0-9._-]{1,100}$/iD', $group)
+            || ! GermanVideo::acceptsDocument($row)
+            || ! preg_match('~^(.{2,130}?)[ ._-]+(?:(19\d{2}|20\d{2})[ ._-]+)?S(\d{1,3})[ ._-]?E(\d{1,4})(?:[ab])?(?![a-z0-9]|[ ._-]*E\d|-\d+\b)~iu', $name, $m)) {
+            return;
+        }
+        $title = self::title($m[1]);
+        $season = (int) $m[3];
+        $episode = (int) $m[4];
+        if (! $season || ! $episode || mb_strlen($title) < 3 || is_numeric($title)) {
+            return;
+        }
+        $this->shows[$title]['episodes'][$season][$episode] = true;
+        $this->shows[$title]['groups'][$group][$season.':'.$episode] = true;
+        if ($m[2] !== '') {
+            $this->shows[$title]['years'][(int) $m[2]] = true;
+        }
+        if ((int) ($row['tmdb'] ?? 0) > 0) {
+            $this->shows[$title]['ids'][(int) $row['tmdb']] = true;
+        }
+    }
+
+    /** The optional resolver returns aired episode numbers for a verified show and season. */
+    public function plan(?callable $aired = null): array
+    {
+        $wishes = $sources = $counts = [];
+        $skipped = 0;
+        ksort($this->shows);
+        foreach ($this->shows as $title => $show) {
+            $ids = $show['ids'] ?? [];
+            if (count($ids) > 1 || count($show['years'] ?? []) > 1) {
+                $skipped++;
+
+                continue;
+            }
+            $groups = array_map('count', $show['groups']);
+            arsort($groups);
+            ksort($show['episodes']);
+            foreach ($show['episodes'] as $season => $present) {
+                $numbers = array_keys($present);
+                $external = $aired && $ids ? $aired(array_key_first($ids), $title, $season) : [];
+                $targets = $external ?: (max($numbers) - min($numbers) <= 100 ? range(min($numbers), max($numbers)) : []);
+                foreach ($targets as $episode) {
+                    if (! is_int($episode) || $episode < 1 || $episode > 9999 || isset($present[$episode])) {
+                        continue;
+                    }
+                    $key = 'gap:'.hash('sha256', $title.'|'.$season.'|'.$episode);
+                    if (isset($wishes[$key])) {
+                        continue;
+                    }
+                    $wishes[$key] = ['type' => 'tv', 'titles' => [$title], 'season' => $season, 'episode' => $episode];
+                    $counts[$title] = ($counts[$title] ?? 0) + 1;
+                    foreach (array_slice($groups, 0, 3, true) as $group => $weight) {
+                        $sources[$group][$key] = $weight;
+                    }
+                    if (count($wishes) >= 512) {
+                        break 3;
+                    }
+                }
+            }
+        }
+        uasort($sources, static fn ($a, $b) => array_sum($b) <=> array_sum($a));
+
+        return compact('wishes', 'sources', 'counts', 'skipped');
+    }
+}

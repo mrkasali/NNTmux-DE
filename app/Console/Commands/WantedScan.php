@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Console\Commands;
 
 use App\Models\UsenetGroup;
+use App\Services\Binaries\EpisodeGaps;
 use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler, WantedHistory, WantedPace, WantedQueue, WantedTitles};
 use App\Services\NNTP\NNTPService;
 use App\Services\Search\Support\ReleaseIndexProjection;
@@ -19,6 +20,7 @@ use Throwable;
 final class WantedScan extends Command
 {
     protected $signature = 'de:wunsch
+        {--gaps : Nur konkrete Episoden aus der belegten Quellgruppe}
         {--type=tv : tv oder movie}
         {--title= : Titel ohne Release-Tags}
         {--tmdb= : Optional nur diese ID bei TMDB auflösen}
@@ -105,6 +107,11 @@ final class WantedScan extends Command
         }
         $auto = $this->option('auto');
         $scope = $this->option('group');
+        $gaps = $this->option('gaps');
+        if ($gaps && (!$auto || $this->option('title') || $this->option('alias') || $this->option('tmdb')
+            || $this->option('save') || $this->option('forget') || count($scope) !== 1)) {
+            return self::FAILURE;
+        }
         if ($auto && (count($scope) !== 1 || !$this->option('resume') || !$this->option('apply')
             || $this->option('save') || $this->option('forget') || $this->option('days') !== '90')) {
             return self::FAILURE;
@@ -131,7 +138,15 @@ final class WantedScan extends Command
                 return self::SUCCESS;
             }
             $wish = $this->request();
-            $wishes = $wish ? ['requested' => $wish] : WantedQueue::wishes();
+            if ($gaps) {
+                $plan = Cache::get(EpisodeGaps::KEY, []);
+                $wishes = array_intersect_key($plan['wishes'] ?? [], $plan['sources'][$scope[0]] ?? []);
+                if (!$wishes || $wish || $blocks > 4 || $offset || GermanVideo::excludedGroup($scope[0])) {
+                    return self::FAILURE;
+                }
+            } else {
+                $wishes = $wish ? ['requested' => $wish] : WantedQueue::wishes();
+            }
             ksort($wishes);
             $cursor = $this->option('resume') ? 'de:wanted:older:'.$days.':'.hash('sha256', json_encode($wishes, JSON_THROW_ON_ERROR)) : null;
             $matcher = new WantedTitles($wishes);
@@ -156,7 +171,9 @@ final class WantedScan extends Command
             if ($scope && count($names) > 8) {
                 throw new \InvalidArgumentException('Maximal acht Gruppen');
             }
-            $groups = UsenetGroup::query()->where('active', 1)->whereIn('name', $names)->get()->keyBy('name');
+            // Only the explicit gap job may sample an imported source without activating its full feed.
+            $groups = UsenetGroup::query()->when(!$gaps, static fn ($q) => $q->where('active', 1))
+                ->whereIn('name', $names)->get()->keyBy('name');
             $names = array_slice(array_values(array_filter($names, static fn ($name) => isset($groups[$name]))), 0, 8);
             if ($local) {
                 $this->local(array_map(static fn ($name) => $groups[$name], $names), $matcher, $local);
@@ -478,6 +495,14 @@ final class WantedScan extends Command
                 }
             }
             if ($this->option('auto')) {
+                if ($this->option('gaps')) {
+                    $gapStats = new \App\Support\VideoFilterStats;
+                    $gapStats->count('Episodensuche', (int) $group['id'], 'runs', 1);
+                    foreach (['headers', 'matching_parts', 'submitted', 'failed', 'deferred', 'open_deferred'] as $metric) {
+                        $gapStats->count('Episodensuche', (int) $group['id'], $metric, (int) ($stats[$metric] ?? 0));
+                    }
+                    $gapStats->flush();
+                }
                 \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'runs');
                 $stats['active_ms'] = max(1, (int) round((hrtime(true) - $started) / 1000000));
                 $stats['overview_ms'] = (int) round($fetchNanos / 1000000);
