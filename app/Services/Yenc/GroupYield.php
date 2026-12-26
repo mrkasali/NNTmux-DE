@@ -50,14 +50,14 @@ final class GroupYield
         $backfill = max(1, $backfill);
         $spare = max(0, $connections - $headers - $backfill - 1);
         // Grow both pools, starting with the live feed. One job per backfill group.
-        foreach (['headers', 'headers', 'backfill', 'headers', 'backfill', 'headers'] as $pool) {
+        foreach (['headers', 'headers', 'backfill', 'headers', 'backfill', 'headers', 'backfill'] as $pool) {
             if ($spare === 0) {
                 break;
             }
             if ($pool === 'headers' && $headers < 5) {
                 $headers++;
                 $spare--;
-            } elseif ($pool === 'backfill' && $backfill < 3) {
+            } elseif ($pool === 'backfill' && $backfill < 4) {
                 $backfill++;
                 $spare--;
             }
@@ -150,7 +150,8 @@ final class GroupYield
 
             return match ($name) {
                 'alt.binaries.tv.german', 'alt.binaries.tv.deutsch', 'alt.binaries.tv-german' => -1,
-                'alt.binaries.hdtv.german', 'alt.binaries.barbarella', 'alt.binaries.illuminaten' => 0,
+                'alt.binaries.hdtv.germany', 'alt.binaries.mpeg.tv.deutsch', 'alt.binaries.animation',
+                'alt.binaries.appletv.tvshows', 'alt.binaries.hdtv.german', 'alt.binaries.barbarella', 'alt.binaries.illuminaten' => 0,
                 'alt.binaries.u4e' => 2,
                 default => 1,
             };

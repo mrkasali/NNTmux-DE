@@ -31,6 +31,9 @@ final class HeaderStorageService
     /** @var array<int, int|string> Article numbers that failed to insert */
     private array $failedInserts = [];
 
+    /** @var array<int|string, string> Reasons for the current store call only. */
+    private array $failureReasons = [];
+
     private ?\Throwable $lastStorageException = null;
 
     public function __construct(
@@ -61,6 +64,7 @@ final class HeaderStorageService
      */
     public function store(array $headers, array $groupMySQL, bool $addToPartRepair = true): array
     {
+        $this->failureReasons = [];
         if (empty($headers)) {
             return [];
         }
@@ -93,6 +97,7 @@ final class HeaderStorageService
 
                 $rejections[$reason] = ($rejections[$reason] ?? 0) + 1;
                 if (isset($header['Number'])) {
+                    $this->failureReasons[$header['Number']] = $reason;
                     $this->failedInserts[] = $header['Number'];
                 }
             }
@@ -112,6 +117,11 @@ final class HeaderStorageService
         return array_values(array_unique($this->failedInserts));
     }
 
+    public function failureReason(int|string $number): string
+    {
+        return $this->failureReasons[$number] ?? 'Segment nicht gespeichert';
+    }
+
     /**
      * Store one bounded header chunk inside its own transaction.
      *
@@ -129,6 +139,13 @@ final class HeaderStorageService
 
             $attempt++;
             if ($attempt >= self::LOCK_RETRY_MAX || ! $this->isTransientLockError($this->lastStorageException)) {
+                $reason = $this->isTransientLockError($this->lastStorageException)
+                    ? 'Lock retries exhausted' : 'Transaction rollback';
+                foreach ($headers as $header) {
+                    if (isset($header['Number'])) {
+                        $this->failureReasons[$header['Number']] = $reason;
+                    }
+                }
                 if ($this->lastStorageException !== null) {
                     Log::error('Binary header storage chunk rolled back', [
                         'groups_id' => $groupMySQL['id'],
@@ -282,7 +299,7 @@ final class HeaderStorageService
         $binaryRecords = [];
         foreach ($headers as $index => $header) {
             if (! isset($collectionIds[$index])) {
-                $this->skipUnresolvedHeader($header);
+                $this->skipUnresolvedHeader($header, 'Collection unresolved');
                 $skipped++;
 
                 continue;
@@ -305,7 +322,7 @@ final class HeaderStorageService
         foreach ($binaryRecords as $index => $record) {
             $header = $record['header'];
             if (! isset($binaryIds[$index])) {
-                $this->skipUnresolvedHeader($header);
+                $this->skipUnresolvedHeader($header, 'Binary unresolved');
                 $skipped++;
 
                 continue;
@@ -330,9 +347,10 @@ final class HeaderStorageService
      *
      * @param  array<string, mixed>  $header
      */
-    private function skipUnresolvedHeader(array $header): void
+    private function skipUnresolvedHeader(array $header, string $reason): void
     {
         if (isset($header['Number']) && (\is_int($header['Number']) || \is_string($header['Number']))) {
+            $this->failureReasons[$header['Number']] = $reason;
             $this->failedInserts[] = $header['Number'];
         }
     }

@@ -337,6 +337,7 @@ class BinariesService
         $this->timeCleaning = $this->startUpdate->diffInSeconds($this->startCleaning, true);
 
         $headersNotInserted = [];
+        $failureCounts = [];
         $repairedNumbers = [];
         $missingPartSet = $missingParts === null
             ? null
@@ -378,6 +379,10 @@ class BinariesService
                 try {
                     foreach ($this->headerStorage->store($parseResult['headers'], $groupMySQL, $addToPartRepair) as $failed) {
                         $headersNotInserted[] = $failed;
+                        if ($track) {
+                            $reason = $this->headerStorage->failureReason($failed);
+                            $failureCounts[$reason] = ($failureCounts[$reason] ?? 0) + 1;
+                        }
                     }
                 } catch (\Throwable $e) {
                     Log::error('Binary header storage failed', [
@@ -389,6 +394,7 @@ class BinariesService
                     foreach ($parseResult['headers'] as $failedHeader) {
                         if (isset($failedHeader['Number'])) {
                             $headersNotInserted[] = $failedHeader['Number'];
+                            $failureCounts['Storage exception'] = ($failureCounts['Storage exception'] ?? 0) + 1;
                         }
                     }
                 }
@@ -436,6 +442,9 @@ class BinariesService
             $stats->count('Header', $groupId, 'blacklisted', $this->headersBlackListed);
             $stats->count('Header', $groupId, 'crosspost', $this->headersCrossPosted);
             $stats->count('Header', $groupId, 'store_failed', count($headersNotInserted));
+            foreach ($failureCounts as $reason => $count) {
+                $stats->count('Headerfehler', $groupId, $reason, $count);
+            }
             $stats->count('Header', $groupId, 'submitted', $validHeaders - $this->notYEnc
                 - $this->headersBlackListed - $this->headersCrossPosted - count($headersNotInserted));
             $stats->flush();

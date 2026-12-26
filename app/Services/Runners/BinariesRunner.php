@@ -21,7 +21,7 @@ class BinariesRunner extends BaseRunner
             $work = \App\Services\Yenc\GroupYield::prioritize($work);
         }
 
-        $maxProcesses = (int) app(ConfigurationProvider::class)->ingestion()->binaryThreads;
+        $maxProcesses = $this->headerConcurrency();
 
         $count = count($work);
         if ($count === 0) {
@@ -58,6 +58,19 @@ class BinariesRunner extends BaseRunner
         }
     }
 
+    private function headerConcurrency(): int
+    {
+        $settings = app(ConfigurationProvider::class)->ingestion();
+        if (! config('nntmux.german_video_only') || getenv('NNTMUX_DE_FAST') !== '1') {
+            return (int) $settings->binaryThreads;
+        }
+        $server = config('nntmux_nntp.use_alternate_nntp_server') ? 'alternate' : 'main';
+
+        return \App\Services\Yenc\GroupYield::headerWorkers(
+            (int) $settings->binaryThreads, (int) $settings->backfillThreads, (int) config("nntmux_nntp.{$server}_nntp_connections")
+        );
+    }
+
     public function safeBinaries(): void
     {
         // update group stats - Updated to use new script location (modernized)
@@ -73,14 +86,7 @@ class BinariesRunner extends BaseRunner
             $maxMessages = $defaultMaxMessages;
         }
 
-        $settings = app(ConfigurationProvider::class)->ingestion();
-        $maxProcesses = (int) $settings->binaryThreads;
-        if (config('nntmux.german_video_only') && getenv('NNTMUX_DE_FAST') === '1') {
-            $server = config('nntmux_nntp.use_alternate_nntp_server') ? 'alternate' : 'main';
-            $maxProcesses = \App\Services\Yenc\GroupYield::headerWorkers(
-                $maxProcesses, $settings->backfillThreads, (int) config("nntmux_nntp.{$server}_nntp_connections")
-            );
-        }
+        $maxProcesses = $this->headerConcurrency();
 
         $groups = DB::select(
             '
