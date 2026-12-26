@@ -414,7 +414,8 @@ final class HeaderStorageService
             }
 
             if ($observe) {
-                $this->wishNames[$header['matches'][1]] = $record['collection_id'];
+                // A verified name only prioritizes the original collection.
+                $this->wishNames[$header['_episodeHint'] ?? $header['matches'][1]] = $record['collection_id'];
             }
             if (! $this->partHandler->addPart($binaryIds[$index], $header)) {
                 $this->markHeaderFailed($header, $transaction);

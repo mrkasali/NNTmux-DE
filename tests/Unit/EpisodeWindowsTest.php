@@ -12,6 +12,30 @@ use PHPUnit\Framework\TestCase;
 
 final class EpisodeWindowsTest extends TestCase
 {
+    public function test_unconfirmed_windows_receive_extra_turns_and_never_starve_other_windows(): void
+    {
+        $seen = [0 => true, 30 => true, 60 => true];
+        foreach (range(0, 3) as $slot) {
+            foreach (range(0, 3) as $minute) {
+                self::assertSame(EpisodeWindows::window($slot, $minute), EpisodeWindows::next($slot, $minute, $seen));
+                self::assertSame([7, 30], EpisodeWindows::next($slot, $minute + 4, $seen));
+            }
+        }
+        self::assertFalse(EpisodeWindows::inRange([7, 30], null));
+        self::assertFalse(EpisodeWindows::inRange([7, 30], 2.0));
+        self::assertTrue(EpisodeWindows::inRange([7, 30], 169.0));
+    }
+
+    public function test_sparse_probe_retries_adjacent_numbers_before_deferring(): void
+    {
+        $calls = 0;
+        $state = [];
+        $split = EpisodeWindows::locate(1, 20000, 10000, $state, static function ($a) use (&$calls) {
+            return ++$calls === 1 ? [] : [['Number' => $a, 'Date' => $a]];
+        });
+        self::assertEqualsWithDelta(10000, $split, 1000);
+    }
+
     public function test_redis_decimal_strings_on_all_sixteen_warm_cache_paths(): void
     {
         $before = Cache::getFacadeRoot();

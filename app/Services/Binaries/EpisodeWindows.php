@@ -37,6 +37,28 @@ final class EpisodeWindows
         return [self::EDGES[$i], self::EDGES[$i + 1]];
     }
 
+    /** Give unfinished seeks extra turns without starving the regular rotation. */
+    public static function next(int $slot, int $minute, array $confirmed): array
+    {
+        $normal = self::window($slot, $minute);
+        if (intdiv($minute, 4) % 2 === 0 || ! isset($confirmed[$normal[0]])) {
+            return $normal;
+        }
+        for ($step = 1; $step < 4; $step++) {
+            $candidate = self::window($slot, $minute + $step);
+            if (! isset($confirmed[$candidate[0]])) {
+                return $candidate;
+            }
+        }
+
+        return $normal;
+    }
+
+    public static function inRange(array $window, ?float $ageHours): bool
+    {
+        return $ageHours !== null && $ageHours >= 24 * $window[0] - 1 && $ageHours < 24 * $window[1] + 1;
+    }
+
     /** Only header samples. A sparse or interrupted response cannot advance a scan cursor. */
     public static function locate(int $first, int $last, int $target, array &$state, callable $fetch): ?int
     {
@@ -66,8 +88,10 @@ final class EpisodeWindows
             }
             if (! $dates) {
                 $state['miss'] = ($state['miss'] ?? 0) + 1;
-
-                return null;
+                if ($state['miss'] % 3 === 0) {
+                    return null;
+                }
+                continue;
             }
             sort($dates, SORT_NUMERIC);
             if ($dates[intdiv(count($dates), 2)] < $target) {

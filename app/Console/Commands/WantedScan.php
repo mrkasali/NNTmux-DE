@@ -8,6 +8,7 @@ use App\Models\UsenetGroup;
 use App\Services\Binaries\EpisodeGaps;
 use App\Services\Binaries\EpisodePriority;
 use App\Services\Binaries\EpisodeWindows;
+use App\Services\Binaries\UploadHints;
 use App\Services\Binaries\{CrossPostOwnership, HeaderParser, HeaderStorageService, PartHandler, WantedHistory, WantedPace, WantedQueue, WantedTitles};
 use App\Services\NNTP\NNTPService;
 use App\Services\Search\Support\ReleaseIndexProjection;
@@ -333,10 +334,11 @@ final class WantedScan extends Command
         $sources = \App\Support\NzbSourceGroups::names();
         if ($this->option('gaps') && $cursor && $days === 90 && WantedPace::enabled()
             && count($sources ?? []) === 4 && ($slot = array_search($name, $sources, true)) !== false) {
-            $window = EpisodeWindows::window($slot, intdiv(time(), 60));
             $root = 'de:gaps:windows:v1:'.$name.':'.(int) config('nntmux_nntp.use_alternate_nntp_server');
             $epoch = EpisodeWindows::epoch($root);
             $root .= ':'.$epoch;
+            $confirmed = Cache::get($root.':dated', []);
+            $window = EpisodeWindows::next($slot, intdiv(time(), 60), $confirmed);
             $cursor .= ':'.$root.':'.$window[0];
         }
         if ($cursor && $days && Cache::get($cursor.':done')) {
@@ -361,6 +363,7 @@ final class WantedScan extends Command
         $stages = ['prefilter' => 0, 'no_segment' => 0, 'blacklisted' => 0, 'parsed' => 0,
             'title_pass' => 0, 'date_skip' => 0, 'invalid_part' => 0, 'other_owner' => 0];
         $found = [];
+        $hints = $window !== null ? new UploadHints : null;
         try {
             $open = static function () use ($client, $name) {
                 if ($client->doConnect(false, (bool) config('nntmux_nntp.use_alternate_nntp_server')) !== true) {
@@ -387,7 +390,7 @@ final class WantedScan extends Command
             if ($window !== null) {
                 $bounds = EpisodeWindows::bounds($root, $epoch, $window, $first, $hi,
                     static function (int $a, int $b) use ($client, $started, &$stats, $blocks) {
-                        if ($blocks < 2 || hrtime(true) - $started > 10000000000) {
+                        if ($blocks < 2 || hrtime(true) - $started > 15000000000) {
                             return null;
                         }
                         $stats['probes'] = ($stats['probes'] ?? 0) + 1;
@@ -515,7 +518,8 @@ final class WantedScan extends Command
                 if ($sample && !$near) {
                     $stats['sample_age_days'] = max(0, intdiv(time() - $sample, 86400));
                 }
-                $rows = array_filter($rows, static fn ($row) => $matcher->possible($row['Subject'] ?? ''));
+                $rows = array_filter($rows, static fn ($row) => $matcher->possible($row['Subject'] ?? '')
+                    || ($hints && UploadHints::possible($row['Subject'] ?? '')));
                 $parser->reset();
                 $keep = [];
                 $parsed = $parser->parse($rows, $name);
@@ -523,11 +527,12 @@ final class WantedScan extends Command
                 $stages['no_segment'] += $parsed['notYEnc'];
                 $stages['blacklisted'] += $parsed['blacklisted'];
                 $stages['parsed'] += count($parsed['headers']);
+                $parity = $hints ? UploadHints::parity($parsed['headers']) : [];
                 foreach ($parsed['headers'] as $row) {
-                    if ($matcher->candidate($name, $row['matches'][1]) === null) {
+                    $direct = $matcher->candidate($name, $row['matches'][1]) !== null;
+                    if (! $direct && (! $hints || ! UploadHints::possible($row['Subject']))) {
                         continue;
                     }
-                    $stages['title_pass']++;
                     $timestamp = $days ? WantedHistory::timestamp($row['Date'] ?? null) : 0;
                     if ($days && ($timestamp < $cutoff || $timestamp > time() + 300)) {
                         $stages['date_skip']++;
@@ -542,6 +547,18 @@ final class WantedScan extends Command
                         $stages['other_owner']++;
                         continue;
                     }
+                    if (! $direct) {
+                        if ($hints->stats['hint_unavailable'] || hrtime(true) - $started >= WantedPace::SLICE * 1000000000) {
+                            continue;
+                        }
+                        $hint = $hints->identify($row, $parity, $name, $matcher,
+                            static fn ($id, $limit) => WantedPace::network(static fn () => $client->episodeBody($id, $limit)));
+                        if ($hint === null) {
+                            continue;
+                        }
+                        $row['_episodeHint'] = $hint;
+                    }
+                    $stages['title_pass']++;
                     $found[$row['matches'][1]] = true;
                     $keep[] = $row;
                 }
@@ -577,6 +594,10 @@ final class WantedScan extends Command
                     }
                     break;
                 }
+                if ($hints && $hints->stats['hint_unavailable']) {
+                    // A timed-out BODY may have left the socket between frames.
+                    break;
+                }
             }
         } finally {
             if ($paced) {
@@ -596,18 +617,24 @@ final class WantedScan extends Command
                     foreach (['headers', 'matching_parts', 'submitted', 'failed', 'deferred', 'open_deferred', 'requests', 'probes', 'seeking'] as $metric) {
                         $gapStats->count('Episodensuche', (int) $group['id'], $metric, (int) ($stats[$metric] ?? 0));
                     }
+                    $stages += $hints?->stats ?? [];
                     foreach ($stages as $metric => $amount) {
                         $gapStats->count('Episodensuche', (int) $group['id'], $metric, $amount);
                     }
                     $gapStats->flush();
+                    $ageHours = isset($stats['next_high']) && ! empty($sample) && empty($near)
+                        ? round((time() - $sample) / 3600, 2) : null;
+                    if ($window !== null && ! $stats['failed'] && EpisodeWindows::inRange($window, $ageHours)) {
+                        $confirmed[$window[0]] = true;
+                        Cache::put($root.':dated', $confirmed, 86400);
+                    }
                     Cache::put('de:gaps:last:'.$name, [
                         'start' => $wallStart, 'end' => microtime(true),
                         'headers' => $stats['headers'], 'failed' => $stats['failed'],
                         'stages' => $stages, 'matched' => $stats['matching_parts'],
                         'lease_seconds' => $leases ? EpisodePriority::LEASE : null,
                         'window' => $window, 'probes' => $stats['probes'] ?? 0, 'seeking' => $stats['seeking'] ?? 0,
-                        'age_hours' => isset($stats['next_high']) && ! empty($sample) && empty($near)
-                            ? round((time() - $sample) / 3600, 2) : null,
+                        'age_hours' => $ageHours,
                     ], 300);
                 }
                 \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'runs');

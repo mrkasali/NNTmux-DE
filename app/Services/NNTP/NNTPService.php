@@ -817,10 +817,20 @@ class NNTPService extends NntpClient
 
     public function conflictBody(string $id, int $limit = 2105344): ?string
     {
+        return $this->boundedBody($id, min(2105344, max(1, $limit)));
+    }
+
+    public function episodeBody(string $id, int $limit): ?string
+    {
+        return $this->boundedBody($id, min(\App\Services\Binaries\UploadHints::LIMIT, max(1, $limit)));
+    }
+
+    private function boundedBody(string $id, int $limit): ?string
+    {
         if (!preg_match('/\A<?[^<>\s@]+@[^<>\s@]+>?\z/D', $id)) {
             return null;
         }
-        $this->repairReadLimit = min(2105344, max(1, $limit));
+        $this->repairReadLimit = $limit;
         try {
             $raw = $this->_getMessageByMessageID($id, true);
 
