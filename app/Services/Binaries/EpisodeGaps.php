@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Binaries;
 
 use App\Support\GermanVideo;
+use App\Support\NzbSourceGroups;
 
 /** Builds search hints only. Nothing here authorizes a release or joins parts. */
 final class EpisodeGaps
@@ -19,7 +20,7 @@ final class EpisodeGaps
         if ($slot < 0 || $slot >= self::WORKERS || $minute < 0) {
             return null;
         }
-        $groups = array_values(array_unique($groups));
+        $groups = array_values(array_filter(array_unique($groups), NzbSourceGroups::allows(...)));
         if (! isset($groups[$slot])) {
             return null;
         }
@@ -140,6 +141,9 @@ final class EpisodeGaps
             }
         }
         uasort($sources, static fn ($a, $b) => array_sum($b) <=> array_sum($a));
+        if (($allowed = NzbSourceGroups::names()) !== null) {
+            $sources = $wishes ? array_fill_keys($allowed, array_fill_keys(array_keys($wishes), 1)) : [];
+        }
 
         return compact('wishes', 'sources', 'counts', 'skipped');
     }

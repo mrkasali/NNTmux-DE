@@ -79,7 +79,9 @@ if (config('nntmux.purge_inactive_users') === true) {
 
 if (getenv('NNTMUX_DE_GAPS') === '1' && config('nntmux.german_video_only')) {
     Schedule::command('de:folgen --apply --tmdb')->everyTenMinutes()->withoutOverlapping(30)->runInBackground();
-    for ($slot = 0; $slot < EpisodeGaps::WORKERS; $slot++) {
+    $sources = \App\Support\NzbSourceGroups::names();
+    $slots = $sources === null ? EpisodeGaps::WORKERS : min(EpisodeGaps::WORKERS, count($sources));
+    for ($slot = 0; $slot < $slots; $slot++) {
         Schedule::command("de:folgen --apply --scan --slot=$slot")
             ->everyMinute()->withoutOverlapping(10)->runInBackground();
     }

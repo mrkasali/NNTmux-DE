@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Services\Binaries;
 
 use App\Support\GermanVideo;
+use App\Support\NzbSourceGroups;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Throwable;
@@ -14,6 +15,9 @@ final class WantedHistory
     /** Prior evidence selects groups only. It never establishes identity. */
     public static function groups(array $wishes, array $learned = []): array
     {
+        if (($allowed = NzbSourceGroups::names()) !== null) {
+            return $wishes ? $allowed : [];
+        }
         $names = [];
         foreach ($wishes as $id => $wish) {
             foreach ($learned[$id] ?? [] as $group) {
@@ -50,6 +54,9 @@ final class WantedHistory
 
     public static function plan(array $wishes): array
     {
+        if (NzbSourceGroups::names() !== null) {
+            return self::groups($wishes);
+        }
         $keys = [];
         foreach ($wishes as $id => $_) {
             $keys[$id] = 'de:wanted:found:'.hash('sha256', (string) $id);
@@ -144,7 +151,7 @@ final class WantedHistory
                 return [];
             }
             $jobs = [];
-            if (getenv('NNTMUX_DE_JOURNAL') === '1' && config('nntmux.german_video_only')
+            if (NzbSourceGroups::names() === null && getenv('NNTMUX_DE_JOURNAL') === '1' && config('nntmux.german_video_only')
                 && !in_array('tv-journal', $busy, true) && Cache::add('de:journal:tick', 1, 30)
                 && \Illuminate\Support\Facades\Schema::hasTable('de_segment_replay')
                 && DB::table('de_segment_replay')->exists()) {

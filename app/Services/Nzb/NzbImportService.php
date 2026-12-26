@@ -391,7 +391,8 @@ class NzbImportService
             $groupArr = [];
             foreach ($file->groups->group as $group) {
                 $group = $this->normalizeGroupName($group);
-                if (config('nntmux.german_video_only') && GermanVideo::excludedGroup($group)) {
+                if (! \App\Support\NzbSourceGroups::allows($group)
+                    || (config('nntmux.german_video_only') && GermanVideo::excludedGroup($group))) {
                     VideoFilterStats::event('NZB', 0, 'group');
                     return NzbImportStatus::Blacklisted;
                 }

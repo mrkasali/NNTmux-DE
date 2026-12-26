@@ -144,7 +144,8 @@ final class WantedScan extends Command
             if ($gaps) {
                 $plan = Cache::get(EpisodeGaps::KEY, []);
                 $wishes = array_intersect_key($plan['wishes'] ?? [], $plan['sources'][$scope[0]] ?? []);
-                if (!$wishes || $wish || $blocks > 4 || $offset || GermanVideo::excludedGroup($scope[0])) {
+                if (!$wishes || $wish || $blocks > 4 || $offset || GermanVideo::excludedGroup($scope[0])
+                    || ! \App\Support\NzbSourceGroups::allows($scope[0])) {
                     return self::FAILURE;
                 }
             } else {
@@ -171,6 +172,7 @@ final class WantedScan extends Command
             if (!$names) {
                 $names = WantedHistory::plan($wishes);
             }
+            $names = array_filter($names, \App\Support\NzbSourceGroups::allows(...));
             if ($scope && count($names) > 8) {
                 throw new \InvalidArgumentException('Maximal acht Gruppen');
             }

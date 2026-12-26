@@ -18,6 +18,7 @@ final class GroupSurvey
         foreach ($catalog as $item) {
             $name = $item['group'] ?? '';
             if (! preg_match('/^alt\.binaries\.[a-z0-9._-]{1,100}$/iD', $name)
+                || ! \App\Support\NzbSourceGroups::allows($name)
                 || GermanVideo::excludedGroup($name) || in_array($name, $active, true)
                 || preg_match('/porn|xxx|hentai|eroti|adult|sex|audio|music|mp3|ebook|game|tonspur|xbox|playstation|cover|subtitle|soundtrack|flac|mpg3|warez|sports?|nintendo|hentai|musik/i', $name)) {
                 continue;

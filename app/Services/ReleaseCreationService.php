@@ -97,6 +97,10 @@ class ReleaseCreationService
              FROM collections c
              INNER JOIN usenet_groups g ON g.id = c.groups_id
              WHERE c.filecheck = ? AND c.filesize > 0'.(! empty($groupID) ? ' AND c.groups_id = ?' : '');
+        if (($allowed = \App\Support\NzbSourceGroups::names()) !== null) {
+            $sql .= $allowed ? ' AND g.name IN ('.implode(',', array_fill(0, count($allowed), '?')).')' : ' AND 1=0';
+            array_push($bindings, ...$allowed);
+        }
         $collections = DB::select($sql.' ORDER BY c.id LIMIT '.max(0, $limit), $bindings);
         if ($limit >= 2 && count($collections) === $limit && ($ids = WantedQueue::ids())) {
             // Same eligibility and group predicates. Reserve half the page for ordinary work.
@@ -496,6 +500,15 @@ class ReleaseCreationService
         }
 
         $allNames = [];
+        $allowed = \App\Support\NzbSourceGroups::names();
+        if ($allowed !== null) {
+            $keys = array_flip($allowed);
+            foreach ($collections as $collection) {
+                $id = (int) $collection->id;
+                $namesByCollection[$id] = array_intersect_key($namesByCollection[$id] ?? [], $keys)
+                    ?: [(string) $collection->gname => true];
+            }
+        }
         foreach ($namesByCollection as $names) {
             $allNames += $names;
         }

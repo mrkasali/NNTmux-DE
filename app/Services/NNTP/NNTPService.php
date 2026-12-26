@@ -443,6 +443,9 @@ class NNTPService extends NntpClient
      */
     public function selectGroup(string $group, mixed $articles = false, bool $force = false): mixed
     {
+        if (! \App\Support\NzbSourceGroups::allows($group)) {
+            throw new \InvalidArgumentException('Group outside configured NZB sources');
+        }
         $connected = $this->_checkConnection(false);
         if ($connected !== true) {
             return $connected;
