@@ -314,6 +314,8 @@ final class WantedScan extends Command
             $anchor = $this->option('auto') && $blocks > 1 ? WantedHistory::anchor((int) $group['id'], $matcher, $name) : null;
             $next = $hi;
             $old = 0;
+            $buffer = null;
+            $fast = $this->option('auto') && getenv('NNTMUX_DE_BATCH') === '1';
             for ($i = 0; $next >= $first && $i < $blocks; $i++) {
                 $near = $i === 0 && $anchor >= $first && $anchor <= (int) $state['last'];
                 $hi = $near ? min((int) $state['last'], $anchor + 1499) : $next;
@@ -321,27 +323,58 @@ final class WantedScan extends Command
                 if ($near) {
                     $stats['near'] = 1;
                 }
-                $rows = $this->overview($client, $name, "$lo-$hi");
+                if ($buffer !== null) {
+                    $rows = $buffer;
+                    $buffer = null;
+                } else {
+                    $pair = $fast && !$near && $i + 1 < $blocks && $lo - $first >= 2000;
+                    $start = $pair ? $lo - 2000 : $lo;
+                    $stats['requests'] = ($stats['requests'] ?? 0) + 1;
+                    try {
+                        $rows = $this->overview($client, $name, "$start-$hi");
+                    } catch (\TypeError | \RuntimeException $error) {
+                        if (!$pair) {
+                            throw $error;
+                        }
+                        $rows = [];
+                    }
+                    if ($pair && !$rows) {
+                        // Retry the same position at the original size, never jump a hole.
+                        $fast = $pair = false;
+                        $stats['requests']++;
+                        $rows = $this->overview($client, $name, "$lo-$hi");
+                    }
+                    if ($pair) {
+                        [$rows, $buffer] = WantedHistory::split($rows, $start, $hi);
+                    }
+                }
                 if (!$rows && $near) {
                     continue;
                 }
                 if (!$rows && $cursor !== null) {
                     throw new \RuntimeException('Empty overview, cursor unchanged');
                 }
-                if ($days && $rows && !array_filter($rows, static fn ($r) => WantedHistory::timestamp($r['Date'] ?? null) > 0)) {
+                [$valid, $older, $sample] = $days ? WantedHistory::dateState($rows, $cutoff) : [true, false, 0];
+                if ($days && $rows && !$valid) {
                     throw new \RuntimeException('Missing overview dates');
                 }
                 $stats['headers'] += count($rows);
+                if ($sample && !$near) {
+                    $stats['sample_age_days'] = max(0, intdiv(time() - $sample, 86400));
+                }
+                $rows = array_filter($rows, static fn ($row) => $matcher->possible($row['Subject'] ?? ''));
                 $parser->reset();
                 $keep = [];
                 foreach ($parser->parse($rows, $name)['headers'] as $row) {
-                    if ($days && (WantedHistory::timestamp($row['Date'] ?? null) < $cutoff
-                        || WantedHistory::timestamp($row['Date'] ?? null) > time() + 300)) {
+                    if ($matcher->candidate($name, $row['matches'][1]) === null) {
+                        continue;
+                    }
+                    $timestamp = $days ? WantedHistory::timestamp($row['Date'] ?? null) : 0;
+                    if ($days && ($timestamp < $cutoff || $timestamp > time() + 300)) {
                         continue;
                     }
                     if ($row['Number'] < $lo || $row['Number'] > $hi || PartHandler::validationError($row) !== null
-                        || (int) $row['Bytes'] <= 0 || !$owner->isOwnedBy($row, $name)
-                        || $matcher->candidate($name, $row['matches'][1]) === null) {
+                        || (int) $row['Bytes'] <= 0 || !$owner->isOwnedBy($row, $name)) {
                         continue;
                     }
                     $found[$row['matches'][1]] = true;
@@ -356,7 +389,7 @@ final class WantedScan extends Command
                     continue;
                 }
                 $next = $lo - 1;
-                $old = $days && WantedHistory::older($rows, $cutoff) ? $old + 1 : 0;
+                $old = $older ? $old + 1 : 0;
                 if ($cursor !== null && $storage) {
                     if ($stats['failed'] || !Cache::put($cursor, $lo - 1, 604800)) {
                         throw new \RuntimeException('Unable to advance cursor');
@@ -375,7 +408,10 @@ final class WantedScan extends Command
         } finally {
             if ($this->option('auto')) {
                 \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'runs');
-                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary'] as $metric) {
+                if (isset($stats['sample_age_days'], $stats['next_high'])) {
+                    \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], 'age_d_'.min(90, $stats['sample_age_days']));
+                }
+                foreach (['headers', 'matching_parts', 'failed', 'near', 'boundary', 'requests'] as $metric) {
                     if (!empty($stats[$metric])) {
                         \App\Support\VideoFilterStats::event('Wunsch90', (int) $group['id'], $metric, $stats[$metric]);
                     }

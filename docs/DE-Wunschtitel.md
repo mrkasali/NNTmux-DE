@@ -39,6 +39,10 @@ Mit zusätzlichem `NNTMUX_DE_HISTORY=90` im Indexer plant der Header-Runner bei 
 php artisan de:wunsch --days=90 --blocks=2 --resume --apply
 ```
 
+Mit `NNTMUX_DE_BATCH=1` bündelt der automatische Lauf jeweils zwei benachbarte Blöcke in einem Abruf. Bei sechs vollen Blöcken bleiben es 12.000 Artikelnummern in drei statt sechs Anfragen. Jeder Block behält seinen eigenen Speicherpunkt. Die regulären Header-, Sprach- und Freigabeprüfungen bleiben für Treffer aktiv. Ein Vorfilter überspringt rein ASCII-kodierte Betreffzeilen, denen bei kleinen Wunschlisten alle erforderlichen Suchbegriffe fehlen.
+
+Unter `Wunsch90` zählt `requests` logische Abrufe ohne interne Verbindungswiederholungen. `age_d_N` zählt Läufe mit einer Datumsstichprobe von N Tagen im letzten verarbeiteten Block. Das ist keine Garantie für eine lückenlose Abdeckung. Ältere Läufe ohne die neuen Zähler sind in der Wochenstatistik enthalten.
+
 Der Suchlauf berücksichtigt zusätzlich Gruppen aus früheren Treffern. Als Startwerte dienen für Family Guy hdtv.german und für One Piece anime.german, dvd.german und barbarella. Neue eindeutige Titelhinweise aus der Speicherung ergänzen die Auswahl für bis zu 90 Tage. Nur aktive Gruppen kommen infrage. Explizites `--group` ersetzt die automatische Auswahl.
 
 Der Zeitrahmen gilt für die gesondert geladenen Header. Datumslose oder zu alte Artikel werden dabei nicht gespeichert. Zwei vollständig ältere Blöcke in Folge oder der Gruppenanfang lösen eine Pause von 24 Stunden aus. Das ist eine Näherung bei nicht chronologischen Artikeln. Leere oder fehlerhafte Abrufe behalten ihre Position für den nächsten Versuch. Der Suchstand hängt vom Wunschbestand ab. Änderungen können einen neuen Durchlauf auslösen.

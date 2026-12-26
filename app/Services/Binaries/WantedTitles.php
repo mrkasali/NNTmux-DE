@@ -17,6 +17,7 @@ final class WantedTitles
 {
     private array $index = [];
     private array $cache = [];
+    private ?string $asciiTokens = null;
 
     /**
      * @param array<string,array{type:string,titles:list<string>,year?:int,season?:int,episode?:int}> $wishes
@@ -52,6 +53,23 @@ final class WantedTitles
                 $this->index[$token][] = [(string) $id, $key, $wish];
             }
         }
+    }
+
+    /** On ASCII headers normalization cannot introduce letters or digits.
+     * Non-ASCII subjects and large lists always go through full matching. */
+    public function possible(string $raw): bool
+    {
+        if (count($this->index) > 64 || strlen($raw) > 4096 || preg_match('/[\x80-\xff]/', $raw)) {
+            return true;
+        }
+        if (!$this->index) {
+            return false;
+        }
+        if ($this->asciiTokens === null) {
+            $tokens = array_map(static fn ($t) => preg_quote((string) $t, '~'), array_keys($this->index));
+            $this->asciiTokens = '~(?:'.implode('|', $tokens).')~i';
+        }
+        return preg_match($this->asciiTokens, $raw) !== 0;
     }
 
     public function empty(): bool

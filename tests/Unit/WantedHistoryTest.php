@@ -27,6 +27,29 @@ final class WantedHistoryTest extends TestCase
         ], ['m' => ['alt.binaries.test']]));
     }
 
+    public function test_paired_overviews_keep_the_checkpoint_boundary(): void
+    {
+        $rows = array_map(fn ($n) => ['Number' => (string) $n], [5001, 1000, 1001, 3000, 3001, 5000]);
+        [$upper, $lower] = WantedHistory::split($rows, 1001, 5000);
+        self::assertSame(['3001', '5000'], array_column($upper, 'Number'));
+        self::assertSame(['1001', '3000'], array_column($lower, 'Number'));
+        self::assertSame([[], $lower], WantedHistory::split($lower, 1001, 5000));
+    }
+
+    public function test_subject_prefilter_preserves_aliases_and_unicode(): void
+    {
+        $titles = new \App\Services\Binaries\WantedTitles([
+            'g' => ['type' => 'tv', 'titles' => ['Family Guy', 'FamilyGuy']],
+            'm' => ['type' => 'movie', 'year' => 2020, 'titles' => ['Hügel']],
+        ]);
+        foreach (['FAMILY.Guy', 'FamilyGuy', 'Hügel', 'Huegel', 'HUEGEL'] as $name) {
+            self::assertTrue($titles->possible($name.'.German.1080p.mkv yEnc (1/3)'));
+        }
+        self::assertFalse($titles->possible('Andere.Serie.German.1080p.mkv yEnc (1/3)'));
+        self::assertTrue($titles->possible('Family.Guy.S01E01.German.Subs.1080p'));
+        self::assertNull($titles->candidate('alt.binaries.tv.deutsch', 'Family.Guy.S01E01.German.Subs.1080p'));
+    }
+
     public function test_old_block_needs_only_valid_dates_before_cutoff(): void
     {
         $edge = 1780000000;

@@ -66,18 +66,49 @@ final class WantedHistory
         return is_string($date) && trim($date) !== '' ? (int) strtotime($date) : 0;
     }
 
-    public static function older(array $rows, int $cutoff): bool
+    /** A recent row disproves an old block. No need to parse the other dates
+     * unless their subjects actually match a wish. */
+    public static function dateState(array $rows, int $cutoff): array
     {
-        if (!$rows) {
-            return false;
-        }
+        $valid = $unknown = false;
+        $oldest = PHP_INT_MAX;
         foreach ($rows as $row) {
             $stamp = self::timestamp($row['Date'] ?? null);
-            if (!$stamp || $stamp >= $cutoff) {
-                return false;
+            if ($stamp <= 0) {
+                $unknown = true;
+                continue;
+            }
+            $valid = true;
+            $oldest = min($oldest, $stamp);
+            if ($stamp >= $cutoff) {
+                return [true, false, $stamp];
             }
         }
-        return true;
+        return [$valid, $valid && !$unknown, $valid ? $oldest : 0];
+    }
+
+    /** Fetch two adjacent logical blocks together while preserving individual
+     * checkpoints and the original empty-block stop. */
+    public static function split(array $rows, int $low, int $high): array
+    {
+        $upper = $lower = [];
+        foreach ($rows as $row) {
+            $number = (int) ($row['Number'] ?? 0);
+            if ($number < $low || $number > $high) {
+                continue;
+            }
+            if ($number >= $high - 1999) {
+                $upper[] = $row;
+            } else {
+                $lower[] = $row;
+            }
+        }
+        return [$upper, $lower];
+    }
+
+    public static function older(array $rows, int $cutoff): bool
+    {
+        return self::dateState($rows, $cutoff)[1];
     }
 
     public static function rotate(array $names, int $position, int $slots): array
@@ -104,6 +135,9 @@ final class WantedHistory
             $names = self::plan($wishes);
             $active = DB::table('usenet_groups')->where('active', 1)->whereIn('name', $names)->pluck('name')->all();
             $names = array_values(array_intersect($names, $active));
+            ksort($wishes);
+            $prefix = 'de:wanted:older:90:'.hash('sha256', json_encode($wishes, JSON_THROW_ON_ERROR)).':';
+            $names = array_values(array_filter($names, static fn ($name) => !Cache::get($prefix.$name.':done')));
             $next = (int) Cache::get('de:wanted:rotation', 0);
             $selected = self::rotate($names, $next, min(2, intdiv($workers, 2)));
             Cache::put('de:wanted:rotation', $next + count($selected), 86400);
