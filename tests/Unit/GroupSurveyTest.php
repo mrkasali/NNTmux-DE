@@ -40,7 +40,10 @@ final class GroupSurveyTest extends TestCase
     {
         self::assertSame(1, GroupYield::headerWorkers(1, 1, 1));
         self::assertSame(2, GroupYield::headerWorkers(1, 2, 5));
-        self::assertSame(5, GroupYield::headerWorkers(1, 2, 20));
+        self::assertSame(8, GroupYield::headerWorkers(1, 2, 20));
+        self::assertSame(['headers' => 8, 'backfill' => 4], GroupYield::workerPlan(1, 1, 50));
+        self::assertSame(['headers' => 8, 'backfill' => 4], GroupYield::workerPlan(1, 1, 16));
+        self::assertSame(['headers' => 6, 'backfill' => 9], GroupYield::workerPlan(1, 9, 16));
         self::assertSame(['headers' => 5, 'backfill' => 3], GroupYield::workerPlan(1, 1, 9));
         self::assertSame(['headers' => 5, 'backfill' => 4], GroupYield::workerPlan(1, 1, 10));
         for ($limit = 3; $limit <= 60; $limit++) {

@@ -63,6 +63,12 @@ final class GroupYield
             }
         }
 
+        // On larger accounts overlap network waits without increasing backfill
+        // writers. Keep the existing operator settings as a lower bound.
+        if ($connections >= 16) {
+            $headers += min($spare, max(0, 8 - $headers));
+        }
+
         return ['headers' => $headers, 'backfill' => $backfill];
     }
 

@@ -33,6 +33,14 @@ final class BinaryHandler
 
     private ?\Throwable $lastException = null;
 
+    /** @var array<int, string> Fixed diagnostics for this batch, without filenames. */
+    private array $unresolved = [];
+
+    public function unresolvedReason(int $index): string
+    {
+        return $this->unresolved[$index] ?? 'Binary unresolved';
+    }
+
     public function __construct(int $sqlChunkSize = 500)
     {
         $this->sqlChunkSize = max(1, min(1000, $sqlChunkSize));
@@ -43,6 +51,7 @@ final class BinaryHandler
      */
     public function reset(): void
     {
+        $this->unresolved = [];
         $this->insertedBinaryIds = [];
         $this->expandedBinaryIds = [];
         $this->articles = [];
@@ -106,6 +115,7 @@ final class BinaryHandler
      */
     public function getOrCreateBinaries(array $records, int $groupId): array
     {
+        $this->unresolved = [];
         $strict = (bool) config('nntmux.german_video_only');
         $resolved = [];
         $pending = [];
@@ -157,6 +167,10 @@ final class BinaryHandler
                 $lookupKey = $this->binaryLookupKey($row['hash'], (int) $row['collections_id']);
                 $binaryId = $idsByKey[$lookupKey] ?? 0;
                 if ($binaryId <= 0) {
+                    foreach ($indexesByArticleKey[$articleKey] as $index) {
+                        $this->unresolved[$index] = ! empty($row['conflict'])
+                            ? 'Binary conflicting totals in batch' : 'Binary lookup missing';
+                    }
                     continue;
                 }
 
@@ -167,6 +181,7 @@ final class BinaryHandler
 
                 foreach ($indexesByArticleKey[$articleKey] ?? [] as $index) {
                     if ($strict && (int) $records[$index]['header']['matches'][3] !== $result['totals'][$lookupKey]) {
+                        $this->unresolved[$index] = 'Binary stored total mismatch';
                         continue;
                     }
                     $resolved[$index] = $binaryId;

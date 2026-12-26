@@ -360,7 +360,7 @@ final class HeaderStorageService
         foreach ($binaryRecords as $index => $record) {
             $header = $record['header'];
             if (! isset($binaryIds[$index])) {
-                $this->skipUnresolvedHeader($header, 'Binary unresolved');
+                $this->skipUnresolvedHeader($header, $this->binaryHandler->unresolvedReason($index));
                 $skipped++;
 
                 continue;
